@@ -44,8 +44,9 @@ The modern "Card View" interface provides a real-time system overview, displayin
 * **🧠 Group Awareness:** Automatically detects multi-process applications (like **Google Chrome, Discord, VS Code**) and manages the entire group at once.
 * **⭐ Pinning:** Pin your most frequently used processes to the top of the list for instant access.
 * **🛡️ Safe Mode & Advanced Control:** Defaults to **Safe Mode**, which filters out critical system services. Switch to **Advanced Mode** to view and manage all active processes.
-* **💾 State Persistence:** Remembers suspended apps, pinned favorites, and scheduled actions even after you close and reopen CryoTask.
-* **🎨 Modern UI:** Built with `CustomTkinter` for a clean, Windows 11-style dark mode interface featuring interactive status dots and high-DPI scaling.
+* **💾 State Persistence:** Remembers suspended apps, pinned favorites, and scheduled actions across sessions using atomic config management.
+* **🎨 Modern Desktop UI (v3.1):** Built with a crisp dark WebView interface (*Obsidian Cryo Instrument*) featuring a HiDPI 60s CPU/RAM telemetry chart with hover tooltips, a live Top Memory / Suspended triage panel, unified process table with inline RAM pressure bars, keyboard shortcuts (`/` or `Ctrl+K` to search, `R` to refresh), non-blocking toast notifications for freed memory, batch operations (Trim All, Resume All), and discoverable system tray minimization.
+* **🛡️ Safety Guards:** Defaults to **Safe Mode**, protects critical Windows processes and CryoTask's own WebView host PID tree from accidental suspension, confirms risky actions in Advanced Mode, and skips active foreground windows during automated threshold rules.
 
 ## 📥 Installation
 
@@ -99,5 +100,5 @@ Distributed under the MIT License. See `LICENSE` for more information.
 
 ---
 <div align="center">
-  <sub>Built with Python & CustomTkinter</sub>
+  <sub>Built with Python, PyWebView &amp; Windows Native APIs</sub>
 </div>

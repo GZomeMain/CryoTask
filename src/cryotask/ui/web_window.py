@@ -40,8 +40,8 @@ class WebWindowAPI:
             
     def trim_process(self, app_name):
         try:
-            new_mem = self.engine.trim_process(app_name)
-            return {"success": True, "new_memory": new_mem}
+            new_mem, freed_mb = self.engine.trim_process_with_savings(app_name)
+            return {"success": True, "new_memory": new_mem, "freed_mb": freed_mb}
         except Exception as e:
             return {"success": False, "error": str(e)}
             
@@ -85,6 +85,18 @@ class WebWindowAPI:
         except Exception as e:
             return {"success": False, "error": str(e)}
             
+    def resume_all(self):
+        try:
+            return self.engine.resume_all()
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+            
+    def trim_all(self, safe_mode=True):
+        try:
+            return self.engine.trim_all(safe_mode=safe_mode)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def minimize_to_tray(self):
         global window
         if window:
@@ -110,7 +122,12 @@ def setup_tray():
         
     def on_restore(icon, item):
         if window:
-            window.show()
+            try:
+                window.show()
+                if hasattr(window, 'restore'):
+                    window.restore()
+            except Exception:
+                pass
             
     def on_exit(icon, item):
         exit_application()
@@ -130,16 +147,31 @@ def exit_application():
     
     # Stop scheduler
     if engine:
-        engine.stop_scheduler()
+        try:
+            engine.stop_scheduler()
+        except Exception:
+            pass
         
     # Stop tray
     if tray_icon:
-        tray_icon.stop()
+        try:
+            tray_icon.stop()
+        except Exception:
+            pass
         
     # Destroy window
     if window:
-        window.destroy()
+        try:
+            window.destroy()
+        except Exception:
+            pass
         
+    # Hard exit fallback after brief grace period for worker threads
+    import time
+    def _force_kill():
+        time.sleep(1.0)
+        os._exit(0)
+    threading.Thread(target=_force_kill, daemon=True).start()
     sys.exit(0)
 
 
@@ -171,10 +203,11 @@ def launch_web_gui():
         title="CryoTask",
         url=html_path,
         js_api=api,
-        width=1000,
-        height=750,
+        width=1120,
+        height=760,
         min_size=(800, 600),
-        background_color='#1E1E1E'
+        background_color='#0A0A0A',
+        text_select=True
     )
     
     window.events.closing += on_closing
