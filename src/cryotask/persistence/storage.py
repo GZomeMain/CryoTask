@@ -1,5 +1,6 @@
 import os
 import json
+import copy
 import shutil
 
 def get_storage_dir():
@@ -33,6 +34,51 @@ STORAGE_DIR = get_storage_dir()
 STATE_FILE = os.path.join(STORAGE_DIR, "suspended_apps.json")
 SCHEDULE_FILE = os.path.join(STORAGE_DIR, "scheduled_actions.json")
 PRESETS_FILE = os.path.join(STORAGE_DIR, "presets.json")
+SAVINGS_FILE = os.path.join(STORAGE_DIR, "savings_history.json")
+
+DEFAULT_RULES = {
+    "periodic_trim": {},
+    "ram_threshold": {"enabled": False, "threshold": 80, "apps": []},
+    "auto_trim": {
+        "enabled": False,
+        "threshold": 85,
+        "cooldown_minutes": 5,
+        "areas": ["standby_low"],
+        "last_run": 0,
+    },
+    "memory_areas": {
+        "standby_low": True,
+        "standby_full": False,
+        "modified": False,
+        "file_cache": False,
+        "combine_pages": False,
+        "working_sets": False,
+    },
+    "exclusions": [],
+    "safety": {
+        "auto_resume_on_exit": True,
+        "game_mode_pause_trim": True,
+        "skip_foreground_on_trim_all": True,
+    },
+    "hotkey": {
+        "enabled": False,
+        "combo": "Ctrl+Alt+M",
+    },
+    "run_at_startup": False,
+}
+
+
+def _merge_defaults(data, defaults):
+    """Recursively merges missing keys from defaults into data without mutating defaults."""
+    result = copy.deepcopy(defaults)
+    if not isinstance(data, dict):
+        return result
+    for key, value in data.items():
+        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+            result[key] = _merge_defaults(value, result[key])
+        else:
+            result[key] = copy.deepcopy(value)
+    return result
 
 def _atomic_write_json(file_path, data, indent=2):
     """Atomically writes JSON data using a temporary file and replace."""
@@ -74,19 +120,14 @@ def save_state(suspended_list, pinned_list):
 
 def load_rules():
     """Loads scheduled actions/rules."""
-    default_rules = {"periodic_trim": {}, "ram_threshold": {"enabled": False, "threshold": 80, "apps": []}}
     if not os.path.exists(SCHEDULE_FILE):
-        return default_rules
+        return copy.deepcopy(DEFAULT_RULES)
     try:
         with open(SCHEDULE_FILE, 'r', encoding='utf-8') as f:
             data = json.load(f)
-            if "periodic_trim" not in data:
-                data["periodic_trim"] = {}
-            if "ram_threshold" not in data:
-                data["ram_threshold"] = {"enabled": False, "threshold": 80, "apps": []}
-            return data
+            return _merge_defaults(data, DEFAULT_RULES)
     except Exception:
-        return default_rules
+        return copy.deepcopy(DEFAULT_RULES)
 
 def save_rules(rules_data):
     """Saves scheduled actions/rules."""
@@ -105,4 +146,22 @@ def load_presets():
 def save_presets(presets_data):
     """Saves presets."""
     _atomic_write_json(PRESETS_FILE, presets_data, indent=4)
+
+
+def load_savings_history() -> list[dict]:
+    """Loads saved memory savings history entries."""
+    if not os.path.exists(SAVINGS_FILE):
+        return []
+    try:
+        with open(SAVINGS_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_savings_history(entries: list[dict], max_entries: int = 200) -> None:
+    """Saves memory savings history entries, keeping only the latest max_entries items."""
+    trimmed = list(entries)[-max_entries:] if max_entries > 0 else []
+    _atomic_write_json(SAVINGS_FILE, trimmed, indent=2)
 

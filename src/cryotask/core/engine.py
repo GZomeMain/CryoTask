@@ -3,11 +3,18 @@ import threading
 import psutil
 
 from src.cryotask.core.process_manager import ProcessManager, get_active_window_pid
+from src.cryotask.core.win_memory import (
+    enable_memory_privileges,
+    get_memory_list_breakdown,
+    purge_memory_areas,
+    is_foreground_fullscreen,
+)
 from src.cryotask.utils.constants import EXCLUDED_PROCESSES, CRITICAL_SYSTEM_PROCESSES
 from src.cryotask.persistence.storage import (
     load_state, save_state,
     load_rules, save_rules,
-    load_presets, save_presets
+    load_presets, save_presets,
+    load_savings_history, save_savings_history,
 )
 
 class CryoEngine:
@@ -30,9 +37,34 @@ class CryoEngine:
         
         self.rules = load_rules()
         self.presets = load_presets()
-        
+
+        # Windows memory privileges and savings tracking
+        self.privileges = enable_memory_privileges()
+        self.savings_history = load_savings_history()
+        self.session_freed_mb = 0.0
+        self._trim_samples = {}
+        self._high_churn = {}
+
         # Process cache keyed by PID to provide accurate per-process CPU delta
         self.process_cache = {}
+
+    def _record_savings(self, action: str, freed_mb: float, detail: str = ""):
+        if freed_mb <= 0:
+            return
+        with self.lock:
+            self.session_freed_mb = round(self.session_freed_mb + freed_mb, 1)
+            self.savings_history.append({
+                "timestamp": time.time(),
+                "action": action,
+                "freed_mb": round(freed_mb, 1),
+                "detail": detail,
+            })
+            self.savings_history = self.savings_history[-200:]
+            save_savings_history(self.savings_history)
+
+    def _get_exclusions_lower(self) -> set[str]:
+        with self.lock:
+            return {str(name).lower() for name in self.rules.get("exclusions", []) if name}
         
     def start_scheduler(self):
         with self.lock:
@@ -61,7 +93,11 @@ class CryoEngine:
             'cpu_percent': sys_cpu,
             'cpu_count': self.cpu_count,
             'total_processes': total_procs,
-            'suspended_count': suspended_count
+            'suspended_count': suspended_count,
+            'mem_breakdown': get_memory_list_breakdown(),
+            'privileges': dict(self.privileges),
+            'session_freed_mb': self.session_freed_mb,
+            'fullscreen_active': is_foreground_fullscreen(),
         }
         
     def get_process_list(self, query="", safe_mode=True):
@@ -140,6 +176,12 @@ class CryoEngine:
                 self.process_cache.pop(dp, None)
                     
         final_list = []
+        now = time.time()
+        with self.lock:
+            expired_churn = [k for k, ts in self._high_churn.items() if now - ts > 1800]
+            for k in expired_churn:
+                self._high_churn.pop(k, None)
+
         for name, data in groups.items():
             name_lower = name.lower()
             
@@ -156,6 +198,18 @@ class CryoEngine:
             
             total_mem_mb = round(data['mem'] / (1024 * 1024), 1)
             total_cpu = round(data['cpu'], 1)
+
+            with self.lock:
+                sample = self._trim_samples.get(name_lower)
+                if sample is not None:
+                    elapsed = now - sample["ts"]
+                    if 15.0 <= elapsed <= 60.0:
+                        if sample["freed_mb"] > 20.0 and (total_mem_mb - sample["after_mb"]) >= 0.8 * sample["freed_mb"]:
+                            self._high_churn[name_lower] = now
+                            self._trim_samples.pop(name_lower, None)
+                    elif elapsed > 60.0:
+                        self._trim_samples.pop(name_lower, None)
+                is_high_churn = name_lower in self._high_churn
             
             final_list.append({
                 "name": name,
@@ -165,7 +219,8 @@ class CryoEngine:
                 "cpu": total_cpu,
                 "is_critical": is_critical,
                 "is_pinned": is_pinned,
-                "has_schedule": has_schedule
+                "has_schedule": has_schedule,
+                "high_churn": is_high_churn,
             })
             
         # Sort pinned items first, then by memory descending
@@ -204,7 +259,18 @@ class CryoEngine:
 
     def trim_process_with_savings(self, app_name):
         own_pids = ProcessManager.get_own_pid_tree()
-        return ProcessManager.trim_group_with_savings(app_name, excluded_pids=own_pids)
+        new_mem, freed_mb = ProcessManager.trim_group_with_savings(app_name, excluded_pids=own_pids)
+        if freed_mb > 20.0:
+            with self.lock:
+                self._trim_samples[app_name.lower()] = {
+                    "ts": time.time(),
+                    "before_mb": round(new_mem + freed_mb, 1),
+                    "after_mb": new_mem,
+                    "freed_mb": freed_mb,
+                }
+        if freed_mb > 0:
+            self._record_savings("trim_app", freed_mb, app_name)
+        return (new_mem, freed_mb)
         
     def resume_all(self):
         """Resume all currently suspended processes."""
@@ -218,18 +284,78 @@ class CryoEngine:
             save_state(self.suspended_apps, self.pinned_apps)
             return {"success": True, "count": resumed_count}
             
-    def trim_all(self, safe_mode=True):
+    def trim_all(self, safe_mode=True, skip_foreground=None):
         """Trim memory for all manageable active processes."""
+        with self.lock:
+            default_skip_fg = self.rules.get("safety", {}).get("skip_foreground_on_trim_all", True)
+        skip_fg = default_skip_fg if skip_foreground is None else bool(skip_foreground)
+
+        fg_lower = None
+        if skip_fg:
+            fg_name = ProcessManager.get_foreground_process_name()
+            fg_lower = fg_name.lower() if fg_name else None
+
+        exclusions = self._get_exclusions_lower()
         procs = self.get_process_list(query="", safe_mode=safe_mode)
         own_pids = ProcessManager.get_own_pid_tree()
         trimmed_count = 0
+        skipped = 0
         total_freed = 0.0
         for p in procs:
-            if p['status'] != 'Suspended' and not p.get('is_critical', False):
-                _, freed_mb = ProcessManager.trim_group_with_savings(p['name'], excluded_pids=own_pids)
-                total_freed += freed_mb
-                trimmed_count += 1
-        return {"success": True, "count": trimmed_count, "freed_mb": round(total_freed, 1)}
+            name_lower = p['name'].lower()
+            if (
+                p['status'] == 'Suspended'
+                or p.get('is_critical', False)
+                or (fg_lower is not None and name_lower == fg_lower)
+                or name_lower in exclusions
+            ):
+                skipped += 1
+                continue
+            _, freed_mb = ProcessManager.trim_group_with_savings(p['name'], excluded_pids=own_pids)
+            total_freed += freed_mb
+            trimmed_count += 1
+        if total_freed > 0:
+            self._record_savings("trim_all", total_freed, f"{trimmed_count} apps")
+        return {"success": True, "count": trimmed_count, "skipped": skipped, "freed_mb": round(total_freed, 1)}
+
+    def purge_memory(self, areas=None):
+        if areas is None:
+            with self.lock:
+                area_flags = dict(self.rules.get("memory_areas", {}))
+            selected_areas = [k for k, enabled in area_flags.items() if enabled]
+        else:
+            selected_areas = list(areas)
+
+        if not selected_areas:
+            return {"results": [], "before": None, "after": None, "reclaimed_mb": 0.0}
+
+        res = purge_memory_areas(selected_areas)
+        if res.get("reclaimed_mb", 0) > 0:
+            self._record_savings("purge_memory", res["reclaimed_mb"], ", ".join(selected_areas))
+        return res
+
+    def boost(self, safe_mode=True, areas=None):
+        trim_res = self.trim_all(safe_mode=safe_mode)
+        purge_res = self.purge_memory(areas=areas if areas is not None else None)
+        return {
+            "success": True,
+            "trimmed_count": trim_res["count"],
+            "skipped": trim_res["skipped"],
+            "working_set_freed_mb": trim_res["freed_mb"],
+            "standby_reclaimed_mb": purge_res.get("reclaimed_mb", 0.0),
+            "total_freed_mb": round(trim_res["freed_mb"] + purge_res.get("reclaimed_mb", 0.0), 1),
+            "area_results": purge_res.get("results", []),
+        }
+
+    def get_savings_history(self):
+        with self.lock:
+            return list(self.savings_history)
+
+    def shutdown(self):
+        self.stop_scheduler()
+        with self.lock:
+            if self.rules.get("safety", {}).get("auto_resume_on_exit", True) and self.suspended_apps:
+                self.resume_all()
         
     def toggle_pin(self, app_name):
         with self.lock:
@@ -324,33 +450,66 @@ class CryoEngine:
                 "success_count": success_count
             }
 
+    def _run_auto_trim_if_due(self, current_time: float, pause_for_game: bool) -> bool:
+        if pause_for_game:
+            return False
+        with self.lock:
+            auto_trim = dict(self.rules.get("auto_trim", {}))
+        if not auto_trim.get("enabled", False):
+            return False
+        threshold = auto_trim.get("threshold", 85)
+        cooldown_seconds = auto_trim.get("cooldown_minutes", 5) * 60
+        last_run = auto_trim.get("last_run", 0)
+        if current_time - last_run < cooldown_seconds:
+            return False
+        ram_percent = psutil.virtual_memory().percent
+        if ram_percent < threshold:
+            return False
+        areas = auto_trim.get("areas", ["standby_low"])
+        self.boost(safe_mode=True, areas=areas)
+        with self.lock:
+            if "auto_trim" not in self.rules:
+                self.rules["auto_trim"] = {}
+            self.rules["auto_trim"]["last_run"] = current_time
+            save_rules(self.rules)
+        return True
+
     def _scheduler_loop(self):
         """Background thread executing scheduled tasks"""
         while not self.scheduler_stop_event.is_set():
             try:
                 current_time = time.time()
+                with self.lock:
+                    game_mode_pause = self.rules.get("safety", {}).get("game_mode_pause_trim", True)
+                pause_for_game = game_mode_pause and is_foreground_fullscreen()
+                exclusions = self._get_exclusions_lower()
                 
                 # 1. Periodic Trims (using snapshot copy to prevent concurrent modification errors)
                 rules_changed = False
-                with self.lock:
-                    trim_items = list(self.rules.get("periodic_trim", {}).items())
-                    
-                for app_name, config in trim_items:
-                    if not config.get("enabled", False):
-                        continue
-                    interval_seconds = config.get("interval", 15) * 60
-                    last_run = config.get("last_run", 0)
-                    
-                    if current_time - last_run >= interval_seconds:
-                        self.trim_process(app_name)
-                        with self.lock:
-                            if app_name in self.rules.get("periodic_trim", {}):
-                                self.rules["periodic_trim"][app_name]["last_run"] = current_time
-                                rules_changed = True
+                if not pause_for_game:
+                    with self.lock:
+                        trim_items = list(self.rules.get("periodic_trim", {}).items())
+                        
+                    for app_name, config in trim_items:
+                        if not config.get("enabled", False):
+                            continue
+                        if app_name.lower() in exclusions:
+                            continue
+                        interval_seconds = config.get("interval", 15) * 60
+                        last_run = config.get("last_run", 0)
+                        
+                        if current_time - last_run >= interval_seconds:
+                            self.trim_process(app_name)
+                            with self.lock:
+                                if app_name in self.rules.get("periodic_trim", {}):
+                                    self.rules["periodic_trim"][app_name]["last_run"] = current_time
+                                    rules_changed = True
                 
                 if rules_changed:
                     with self.lock:
                         save_rules(self.rules)
+
+                self._run_auto_trim_if_due(current_time, pause_for_game)
                 
                 # 2. RAM Threshold Auto-Suspend with Foreground App Protection
                 with self.lock:

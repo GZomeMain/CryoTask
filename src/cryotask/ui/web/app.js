@@ -1,5 +1,5 @@
 // ==========================================================================
-// CryoTask v3.1 — Application Controller & HiDPI Telemetry Engine
+// CryoTask v3.2 — Application Controller & HiDPI Telemetry Engine
 // ==========================================================================
 
 'use strict';
@@ -9,7 +9,8 @@ const ICONS = {
     pin: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
     pinFilled: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
     clock: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>`,
-    trim: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/></svg>`,
+    trim: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="m14 10 7-7"/><path d="m3 21 7-7"/></svg>`,
+    exclude: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
     freeze: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="2" x2="12" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/><line x1="19.07" y1="4.93" x2="4.93" y2="19.07"/></svg>`,
     play: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
     close: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
@@ -25,6 +26,7 @@ const TAB_META = {
     dashboard: { title: 'Dashboard', subtitle: 'Live memory and processor telemetry', tableView: false },
     processes: { title: 'Processes', subtitle: 'Trim working sets or freeze background apps', tableView: true },
     presets:   { title: 'Presets', subtitle: 'Batch profiles for common workflows', tableView: false },
+    cleanup:   { title: 'Cleanup', subtitle: 'Safe, scan-first removal of temporary caches', tableView: false },
     settings:  { title: 'Rules & Safety', subtitle: 'Automated thresholds and protection guards', tableView: false }
 };
 
@@ -36,13 +38,37 @@ const state = {
     safeMode: true,
     searchQuery: '',
     filterMode: 'all',
+    minMemMb: 0,
+    tagFilter: 'all',
     sortBy: 'memory',
+    sortDir: 'desc',
     processes: [],
     lastStats: null,
     presets: {},
+    cleanupItems: [],
+    cleanupSelected: new Set(),
+    cleanupResults: {},
+    cleanupHasScanned: false,
     rules: {
         periodic_trim: {},
-        ram_threshold: { enabled: false, threshold: 80, apps: [] }
+        ram_threshold: { enabled: false, threshold: 80, apps: [] },
+        auto_trim: { enabled: false, threshold: 85, cooldown_minutes: 5, areas: ['standby_low'], last_run: 0 },
+        exclusions: [],
+        memory_areas: {
+            standby_low: true,
+            standby_full: false,
+            modified: false,
+            file_cache: false,
+            combine_pages: false,
+            working_sets: false
+        },
+        safety: {
+            auto_resume_on_exit: true,
+            game_mode_pause_trim: true,
+            skip_foreground_on_trim_all: true
+        },
+        hotkey: { enabled: false, combo: 'Ctrl+Alt+M' },
+        run_at_startup: false
     },
     chartHistory: {
         cpu: [],
@@ -66,6 +92,9 @@ const state = {
     editingPresetName: null,
     tempPresetApps: {},
     lastFocusedElement: null,
+    pendingPins: new Map(),
+    pointerDownInList: false,
+    deferredProcRender: false,
     timers: { stats: null, processes: null }
 };
 
@@ -308,10 +337,15 @@ function bindStaticListeners() {
         }
     });
 
-    // Trim All (header) & Resume All
+    // Trim All (header), Boost (header) & Resume All
     document.getElementById('headerTrimAllBtn')?.addEventListener('click', (e) => handleTrimAll(e.currentTarget));
+    document.getElementById('headerBoostBtn')?.addEventListener('click', (e) => handleBoost(e.currentTarget));
     document.getElementById('trimAllBtn')?.addEventListener('click', (e) => handleTrimAll(e.currentTarget));
     document.getElementById('resumeAllBtn')?.addEventListener('click', (e) => handleResumeAll(e.currentTarget));
+
+    // Cleanup tab actions
+    document.getElementById('scanCleanupBtn')?.addEventListener('click', (e) => handleScanCleanup(e.currentTarget));
+    document.getElementById('cleanSelectedBtn')?.addEventListener('click', (e) => handleRunCleanup(e.currentTarget));
 
     // Process Search (instant client-side filtering)
     const searchInput = document.getElementById('processSearch');
@@ -351,10 +385,46 @@ function bindStaticListeners() {
         });
     });
 
-    // Sort select
-    document.getElementById('sortBySelect').addEventListener('change', (e) => {
-        state.sortBy = e.target.value;
+    // Secondary filters (minimum RAM, tag filter, reset)
+    document.getElementById('minMemFilter')?.addEventListener('change', (e) => {
+        state.minMemMb = Number(e.target.value) || 0;
         renderProcessList();
+    });
+
+    document.getElementById('tagFilterSelect')?.addEventListener('change', (e) => {
+        state.tagFilter = e.target.value || 'all';
+        renderProcessList();
+    });
+
+    document.getElementById('resetFiltersBtn')?.addEventListener('click', () => {
+        state.searchQuery = '';
+        state.filterMode = 'all';
+        state.minMemMb = 0;
+        state.tagFilter = 'all';
+        const s = document.getElementById('processSearch');
+        if (s) s.value = '';
+        const m = document.getElementById('minMemFilter');
+        if (m) m.value = '0';
+        const t = document.getElementById('tagFilterSelect');
+        if (t) t.value = 'all';
+        document.querySelectorAll('[data-filter]').forEach(b => b.classList.toggle('active', b.dataset.filter === 'all'));
+        syncSearchUI();
+        renderProcessList();
+    });
+
+    // Clickable sortable table headers
+    document.querySelectorAll('.sort-col[data-sort]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const col = btn.dataset.sort;
+            if (state.sortBy === col) {
+                state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+            } else {
+                state.sortBy = col;
+                state.sortDir = col === 'name' ? 'asc' : 'desc';
+            }
+            syncSortHeaders();
+            renderProcessList();
+        });
     });
 
     // Schedule modal save
@@ -399,6 +469,114 @@ function bindStaticListeners() {
             renderThresholdChips();
         }
         select.value = '';
+    });
+
+    // Memory cleaning areas checkboxes + Purge Now
+    document.querySelectorAll('[data-clean-area]').forEach(cb => {
+        cb.addEventListener('change', () => {
+            const areaMap = {};
+            document.querySelectorAll('[data-clean-area]').forEach(el => {
+                areaMap[el.dataset.cleanArea] = Boolean(el.checked);
+            });
+            state.rules.memory_areas = areaMap;
+            saveRules(true);
+        });
+    });
+
+    document.getElementById('purgeMemoryBtn')?.addEventListener('click', (e) => handlePurgeMemory(e.currentTarget));
+
+    // Global Auto-Trim settings
+    const autoTrimToggle = document.getElementById('autoTrimToggle');
+    const autoTrimSlider = document.getElementById('autoTrimSlider');
+    const autoTrimSliderVal = document.getElementById('autoTrimSliderVal');
+    const autoTrimCooldown = document.getElementById('autoTrimCooldown');
+    const autoTrimSettings = document.getElementById('autoTrimSettings');
+
+    autoTrimToggle?.addEventListener('change', (e) => {
+        state.rules.auto_trim.enabled = e.target.checked;
+        autoTrimSettings?.classList.toggle('is-disabled', !e.target.checked);
+        saveRules(true);
+    });
+
+    autoTrimSlider?.addEventListener('input', (e) => {
+        if (autoTrimSliderVal) autoTrimSliderVal.textContent = `${e.target.value}%`;
+    });
+
+    autoTrimSlider?.addEventListener('change', (e) => {
+        state.rules.auto_trim.threshold = Math.max(60, Math.min(95, parseInt(e.target.value, 10) || 80));
+        saveRules(true);
+    });
+
+    autoTrimCooldown?.addEventListener('change', (e) => {
+        const val = Math.max(1, Math.min(60, parseInt(e.target.value, 10) || 5));
+        e.target.value = val;
+        state.rules.auto_trim.cooldown_minutes = val;
+        saveRules(true);
+    });
+
+    // Trim Exclusions (Whitelist)
+    const addExclusion = () => {
+        const input = document.getElementById('exclusionInput');
+        const val = (input?.value || '').trim();
+        if (!val) return;
+        const lower = val.toLowerCase();
+        if (!state.rules.exclusions.some(x => String(x).toLowerCase() === lower)) {
+            state.rules.exclusions.push(val);
+            saveRules(true);
+            renderExclusionChips();
+        }
+        if (input) input.value = '';
+    };
+    document.getElementById('addExclusionBtn')?.addEventListener('click', addExclusion);
+    document.getElementById('exclusionInput')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            addExclusion();
+        }
+    });
+
+    // Safety & System Controls
+    document.getElementById('autoResumeExitToggle')?.addEventListener('change', (e) => {
+        state.rules.safety.auto_resume_on_exit = e.target.checked;
+        saveRules(true);
+    });
+
+    document.getElementById('gameModePauseToggle')?.addEventListener('change', (e) => {
+        state.rules.safety.game_mode_pause_trim = e.target.checked;
+        saveRules(true);
+    });
+
+    document.getElementById('skipForegroundTrimToggle')?.addEventListener('change', (e) => {
+        state.rules.safety.skip_foreground_on_trim_all = e.target.checked;
+        saveRules(true);
+    });
+
+    document.getElementById('hotkeyToggle')?.addEventListener('change', (e) => {
+        state.rules.hotkey.enabled = e.target.checked;
+        saveRules(true);
+    });
+
+    document.getElementById('hotkeyComboInput')?.addEventListener('change', (e) => {
+        const combo = e.target.value.trim() || 'Ctrl+Alt+M';
+        e.target.value = combo;
+        state.rules.hotkey.combo = combo;
+        saveRules(true);
+    });
+
+    document.getElementById('startupToggle')?.addEventListener('change', async (e) => {
+        const checked = e.target.checked;
+        try {
+            const res = await apiCall('set_run_at_startup', checked);
+            if (res && res.success === false) {
+                throw new Error(res.error || 'Failed to update startup setting.');
+            }
+            state.rules.run_at_startup = checked;
+            saveRules(false);
+            showToast(checked ? 'Enabled elevated launch at sign-in.' : 'Disabled launch at sign-in.', 'success');
+        } catch (err) {
+            e.target.checked = !checked;
+            showToast(err?.message || 'Could not update startup task.', 'error');
+        }
     });
 
     // Modal close buttons & backdrop clicks
@@ -448,6 +626,27 @@ function bindStaticListeners() {
 }
 
 function bindDelegatedListeners() {
+    // Guard against background refresh replacing DOM mid-click inside process list
+    const procListEl = document.getElementById('processList');
+    if (procListEl) {
+        procListEl.addEventListener('pointerdown', () => {
+            state.pointerDownInList = true;
+        });
+        const releasePointer = () => {
+            if (!state.pointerDownInList) return;
+            state.pointerDownInList = false;
+            if (state.deferredProcRender) {
+                state.deferredProcRender = false;
+                setTimeout(() => {
+                    if (!state.pointerDownInList && state.currentTab === 'processes') {
+                        renderProcessList();
+                    }
+                }, 40);
+            }
+        };
+        window.addEventListener('pointerup', releasePointer);
+        window.addEventListener('pointercancel', releasePointer);
+    }
     // Process table actions (event delegation — zero inline onclick!)
     document.getElementById('processList').addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-action]');
@@ -457,6 +656,7 @@ function bindDelegatedListeners() {
         if (!appName) return;
 
         if (action === 'pin') handleTogglePin(appName);
+        else if (action === 'exclude') handleQuickToggleExclude(appName);
         else if (action === 'schedule') openScheduleModal(appName);
         else if (action === 'trim') handleTrimProcess(btn, appName);
         else if (action === 'freeze') handleToggleSuspend(btn, appName, true);
@@ -501,6 +701,26 @@ function bindDelegatedListeners() {
         state.rules.ram_threshold.apps = state.rules.ram_threshold.apps.filter(a => a !== app);
         saveRules(true);
         renderThresholdChips();
+    });
+
+    // Exclusion chips remove action
+    document.getElementById('exclusionChips')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-remove-exclusion]');
+        if (!btn) return;
+        const app = btn.dataset.removeExclusion;
+        state.rules.exclusions = state.rules.exclusions.filter(a => a !== app);
+        saveRules(true);
+        renderExclusionChips();
+    });
+
+    // Cleanup list checkboxes
+    document.getElementById('cleanupList')?.addEventListener('change', (e) => {
+        const cb = e.target.closest('input[data-cleanup-id]');
+        if (!cb) return;
+        const id = cb.dataset.cleanupId;
+        if (cb.checked) state.cleanupSelected.add(id);
+        else state.cleanupSelected.delete(id);
+        updateCleanupSummary();
     });
 }
 
@@ -577,6 +797,27 @@ async function refreshStats() {
             : `${Math.max(0, stats.mem_total_gb - stats.mem_used_gb).toFixed(2)} GB available`;
         document.getElementById('ramAvailableText').textContent = avail;
 
+        const sessionFreedEl = document.getElementById('sessionFreedText');
+        if (sessionFreedEl) {
+            const freedSession = Number(stats.session_freed_mb) || 0;
+            if (freedSession > 0) {
+                sessionFreedEl.textContent = `Session freed: ${formatMem(freedSession)}`;
+                sessionFreedEl.hidden = false;
+            } else {
+                sessionFreedEl.hidden = true;
+            }
+        }
+
+        // Segmented RAM breakdown bar (hidden cleanly if null/absent)
+        updateRamBreakdownUI(stats.mem_breakdown, Number(stats.mem_total_gb) * 1024);
+
+        // Privilege badges & Game/Focus Mode active indicator
+        updatePrivilegeBadgesUI(stats.privileges);
+        const gameBadge = document.getElementById('gameModeActiveBadge');
+        if (gameBadge) {
+            gameBadge.hidden = !Boolean(stats.fullscreen_active);
+        }
+
         document.getElementById('cpuValue').textContent = `${cpuPct.toFixed(1)}%`;
         const cpuChip = document.getElementById('cpuPercent');
         cpuChip.textContent = `${Math.round(cpuPct)}%`;
@@ -611,13 +852,24 @@ async function refreshProcesses() {
         const list = await apiCall('get_processes', '', state.safeMode);
         if (!Array.isArray(list)) return;
 
+        // Preserve optimistic pin states while a toggle request is in-flight
+        for (const p of list) {
+            if (state.pendingPins.has(p.name)) {
+                p.is_pinned = state.pendingPins.get(p.name);
+            }
+        }
+
         state.processes = list;
         updateFilterCounts();
         updateManagedKPI(state.lastStats?.total_processes);
         populateAppDropdowns();
 
         if (state.currentTab === 'processes') {
-            renderProcessList();
+            if (state.pointerDownInList) {
+                state.deferredProcRender = true;
+            } else {
+                renderProcessList();
+            }
         } else if (state.currentTab === 'dashboard') {
             renderTriagePanel();
         }
@@ -654,12 +906,47 @@ function updateFilterCounts() {
     const all = state.processes.length;
     const pinned = state.processes.filter(p => p.is_pinned).length;
     const suspended = state.processes.filter(p => p.status === 'Suspended').length;
+    const running = all - suspended;
     const scheduled = state.processes.filter(p => p.has_schedule).length;
+    const highChurn = state.processes.filter(p => p.high_churn).length;
 
-    document.getElementById('countAll').textContent = all;
-    document.getElementById('countPinned').textContent = pinned;
-    document.getElementById('countSuspended').textContent = suspended;
-    document.getElementById('countScheduled').textContent = scheduled;
+    const setText = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+    };
+    setText('countAll', all);
+    setText('countPinned', pinned);
+    setText('countRunning', running);
+    setText('countSuspended', suspended);
+    setText('countScheduled', scheduled);
+    setText('countHighChurn', highChurn);
+}
+
+function syncSortHeaders() {
+    document.querySelectorAll('.sort-col[data-sort]').forEach(btn => {
+        const isSorted = btn.dataset.sort === state.sortBy;
+        btn.classList.toggle('is-sorted', isSorted);
+        btn.setAttribute('aria-sort', isSorted ? (state.sortDir === 'asc' ? 'ascending' : 'descending') : 'none');
+        const arrow = btn.querySelector('.sort-arrow');
+        if (arrow) arrow.textContent = isSorted ? (state.sortDir === 'asc' ? '↑' : '↓') : '';
+    });
+}
+
+async function handleQuickToggleExclude(appName) {
+    const list = Array.isArray(state.rules.exclusions) ? [...state.rules.exclusions] : [];
+    const target = appName.toLowerCase();
+    const idx = list.findIndex(x => x.toLowerCase() === target);
+    if (idx >= 0) {
+        list.splice(idx, 1);
+        showToast(`Removed ${displayProcName(appName)} from exclusions.`, 'info');
+    } else {
+        list.push(appName);
+        showToast(`Excluded ${displayProcName(appName)} from Trim All & auto-trim.`, 'info');
+    }
+    state.rules.exclusions = list;
+    renderProcessList();
+    renderExclusionChips();
+    await saveRules(false);
 }
 
 function updateStatusSummary() {
@@ -913,14 +1200,10 @@ function drawMainChart() {
         ctx.fillStyle = grad;
         ctx.fill();
 
-        // Terminal live dot with subtle halo ring
+        // Subtle terminal live point (no large halo orb)
         const last = pts[pts.length - 1];
         ctx.beginPath();
-        ctx.arc(last.x, last.y, 6, 0, Math.PI * 2);
-        ctx.fillStyle = fillTop;
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(last.x, last.y, 3, 0, Math.PI * 2);
+        ctx.arc(last.x, last.y, 2.5, 0, Math.PI * 2);
         ctx.fillStyle = stroke;
         ctx.fill();
     };
@@ -1044,16 +1327,14 @@ function renderTriagePanel() {
 
     container.innerHTML = items.map(proc => {
         const suspended = proc.status === 'Suspended';
-        const dotClass = suspended ? 'suspended' : (proc.is_critical ? 'critical' : '');
         const safeName = escapeHtml(proc.name);
         const label = escapeHtml(displayProcName(proc.name));
         const sub = `${proc.count} ${proc.count === 1 ? 'proc' : 'procs'}${!suspended && proc.cpu > 0 ? ` · ${proc.cpu.toFixed(1)}% CPU` : ''}`;
 
         return `
             <div class="triage-row ${suspended ? 'is-frozen' : ''}">
-                <span class="triage-dot ${dotClass}" aria-hidden="true"></span>
                 <div class="triage-info">
-                    <div class="triage-name" title="${safeName}">${label}</div>
+                    <div class="triage-name" title="${safeName}">${label}${proc.is_critical ? ' <span class="badge badge-amber">SYS</span>' : ''}</div>
                     <div class="triage-sub">${escapeHtml(sub)}</div>
                 </div>
                 <span class="triage-mem">${formatMem(proc.memory)}</span>
@@ -1070,30 +1351,56 @@ function renderTriagePanel() {
 function renderProcessList() {
     const listEl = document.getElementById('processList');
     const q = state.searchQuery.toLowerCase();
+    const exclusions = new Set((state.rules.exclusions || []).map(x => String(x).toLowerCase()));
+    const hasActiveFilters = Boolean(q || state.filterMode !== 'all' || state.minMemMb > 0 || state.tagFilter !== 'all');
+
+    const resetBtn = document.getElementById('resetFiltersBtn');
+    if (resetBtn) resetBtn.hidden = !hasActiveFilters;
 
     let filtered = state.processes.filter(p => {
-        if (q && !p.name.toLowerCase().includes(q)) return false;
-        if (state.filterMode === 'pinned') return p.is_pinned;
-        if (state.filterMode === 'suspended') return p.status === 'Suspended';
-        if (state.filterMode === 'scheduled') return p.has_schedule;
+        const nameLower = p.name.toLowerCase();
+        if (q && !nameLower.includes(q)) return false;
+        if (state.minMemMb > 0 && (Number(p.memory) || 0) < state.minMemMb) return false;
+        if (state.filterMode === 'pinned' && !p.is_pinned) return false;
+        if (state.filterMode === 'running' && p.status === 'Suspended') return false;
+        if (state.filterMode === 'suspended' && p.status !== 'Suspended') return false;
+        if (state.filterMode === 'scheduled' && !p.has_schedule) return false;
+        if (state.filterMode === 'high_churn' && !p.high_churn) return false;
+        if (state.tagFilter === 'heavy_cpu' && (Number(p.cpu) || 0) < 5) return false;
+        if (state.tagFilter === 'multi_proc' && (Number(p.count) || 1) <= 1) return false;
+        if (state.tagFilter === 'excluded' && !exclusions.has(nameLower)) return false;
+        if (state.tagFilter === 'hide_system' && p.is_critical) return false;
         return true;
     });
 
+    const dir = state.sortDir === 'asc' ? 1 : -1;
     const sorters = {
-        memory: (a, b) => b.memory - a.memory,
-        cpu:    (a, b) => b.cpu - a.cpu,
-        name:   (a, b) => a.name.localeCompare(b.name)
+        memory: (a, b) => (a.memory - b.memory) * dir,
+        cpu:    (a, b) => (a.cpu - b.cpu) * dir,
+        count:  (a, b) => ((a.count || 1) - (b.count || 1)) * dir,
+        name:   (a, b) => a.name.localeCompare(b.name) * dir
     };
-    filtered.sort(sorters[state.sortBy] || sorters.memory);
+    filtered.sort((a, b) => {
+        if (state.sortBy !== 'name' && state.filterMode !== 'pinned') {
+            const pinDiff = (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0);
+            if (pinDiff !== 0) return pinDiff;
+        }
+        return (sorters[state.sortBy] || sorters.memory)(a, b);
+    });
 
-    if (state.sortBy !== 'name' && state.filterMode !== 'pinned') {
-        filtered.sort((a, b) => (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0));
+    syncSortHeaders();
+
+    const sumMem = filtered.reduce((acc, p) => acc + (Number(p.memory) || 0), 0);
+    const sumCpu = filtered.reduce((acc, p) => acc + (Number(p.cpu) || 0), 0);
+    const summaryEl = document.getElementById('procSummaryText');
+    if (summaryEl) {
+        summaryEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'app' : 'apps'} · ${formatMem(sumMem)} · ${sumCpu.toFixed(1)}% CPU`;
     }
 
     if (filtered.length === 0) {
         const msg = state.searchQuery
             ? `No processes match "${escapeHtml(state.searchQuery)}".`
-            : 'No processes match this filter.';
+            : 'No processes match these filters.';
         listEl.innerHTML = `
             <div class="empty-state">
                 ${ICONS.search}
@@ -1104,67 +1411,163 @@ function renderProcessList() {
         return;
     }
 
+    const totalManagedMem = Math.max(1, state.processes.reduce((acc, p) => acc + (Number(p.memory) || 0), 0));
     const maxMem = Math.max(256, ...state.processes.map(p => Number(p.memory) || 0));
     const prevScroll = listEl.scrollTop;
 
-    listEl.innerHTML = filtered.map(proc => {
+    // Remove empty state if switching back to rows
+    const emptyEl = listEl.querySelector('.empty-state');
+    if (emptyEl) emptyEl.remove();
+
+    // Keyed in-place reconciliation so unaffected rows/pins keep their DOM nodes and never re-animate
+    const existingRows = new Map();
+    listEl.querySelectorAll('.proc-row[data-row-app]').forEach(el => {
+        existingRows.set(el.dataset.rowApp, el);
+    });
+
+    const keepKeys = new Set();
+    let cursor = listEl.firstElementChild;
+
+    for (const proc of filtered) {
+        const key = proc.name;
+        keepKeys.add(key);
+
         const suspended = proc.status === 'Suspended';
-        const dotClass = suspended ? 'suspended' : (proc.is_critical ? 'critical' : '');
+        const isExcluded = exclusions.has(proc.name.toLowerCase());
+        const isPinned = Boolean(proc.is_pinned);
         const safeName = escapeHtml(proc.name);
         const label = escapeHtml(displayProcName(proc.name));
         const sharePct = Math.max(2, Math.min(100, ((Number(proc.memory) || 0) / maxMem) * 100));
+        const managedShare = (((Number(proc.memory) || 0) / totalManagedMem) * 100).toFixed(1);
         const barTier = proc.memory >= 2048 ? 'extreme' : (proc.memory >= 900 ? 'heavy' : '');
-
         const cpuText = proc.cpu >= 0.1 ? `${proc.cpu.toFixed(1)}%` : '—';
         const cpuClass = proc.cpu >= 40 ? 'cpu-high' : (proc.cpu >= 12 ? 'cpu-mid' : '');
+        const pinLabel = isPinned ? `Unpin ${proc.name}` : `Pin ${proc.name}`;
+        const excludeLabel = isExcluded ? `Remove ${proc.name} from trim exclusions` : `Exclude ${proc.name} from Trim All & auto-trim`;
+        const schedLabel = `Schedule trim for ${proc.name}`;
 
-        const pinLabel = proc.is_pinned ? `Unpin ${safeName}` : `Pin ${safeName}`;
-        const schedLabel = `Schedule trim for ${safeName}`;
+        const badgesHtml = [
+            proc.is_critical ? '<span class="badge badge-amber">SYS</span>' : '',
+            isExcluded ? '<span class="badge badge-neutral">EXCLUDED</span>' : '',
+            proc.high_churn ? '<span class="badge badge-amber" title="Re-allocated quickly after trimming — consider removing periodic trim">CHURN</span>' : '',
+            suspended ? '<span class="badge badge-cryo">FROZEN</span>' : ''
+        ].filter(Boolean).join('');
 
-        return `
-            <div class="proc-row ${suspended ? 'is-suspended' : ''}" role="listitem">
+        let row = existingRows.get(key);
+        if (!row) {
+            row = document.createElement('div');
+            row.className = `proc-row ${suspended ? 'is-suspended' : ''}`;
+            row.setAttribute('role', 'listitem');
+            row.dataset.rowApp = key;
+            row.innerHTML = `
                 <div class="proc-identity">
-                    <span class="status-dot ${dotClass}" aria-hidden="true"></span>
-                    <button type="button" class="row-icon-btn ${proc.is_pinned ? 'is-pinned' : ''}" data-action="pin" data-app="${safeName}" title="${pinLabel}" aria-label="${pinLabel}" aria-pressed="${proc.is_pinned ? 'true' : 'false'}">
-                        ${proc.is_pinned ? ICONS.pinFilled : ICONS.pin}
+                    <button type="button" class="row-icon-btn ${isPinned ? 'is-pinned' : ''}" data-action="pin" data-app="${safeName}" data-pinned="${isPinned}" title="${escapeHtml(pinLabel)}" aria-label="${escapeHtml(pinLabel)}" aria-pressed="${isPinned ? 'true' : 'false'}">
+                        ${isPinned ? ICONS.pinFilled : ICONS.pin}
                     </button>
                     <div class="proc-name-wrap">
                         <span class="proc-name" title="${safeName}">${label}</span>
-                        ${proc.count > 1 ? `<span class="proc-count" title="${proc.count} processes in group">${proc.count}</span>` : ''}
-                        ${proc.is_critical ? `<span class="badge badge-amber">SYSTEM</span>` : ''}
-                        ${suspended ? `<span class="badge badge-cryo">FROZEN</span>` : ''}
+                        <span class="proc-badges">${badgesHtml}</span>
                     </div>
                 </div>
-
-                <div class="proc-mem-cell">
+                <div class="proc-count-cell" title="${proc.count} ${proc.count === 1 ? 'process' : 'processes'}">${proc.count > 1 ? proc.count : '—'}</div>
+                <div class="proc-mem-cell" title="${managedShare}% of managed RAM">
                     <span class="proc-mem-val">${formatMem(proc.memory)}</span>
                     <span class="mem-bar" aria-hidden="true">
                         <span class="mem-bar-fill ${barTier}" style="width:${sharePct.toFixed(1)}%;"></span>
                     </span>
                 </div>
-
                 <div class="proc-cpu-val ${cpuClass}">${cpuText}</div>
-
                 <div class="proc-actions">
-                    <button type="button" class="row-icon-btn ${proc.has_schedule ? 'is-scheduled' : ''}" data-action="schedule" data-app="${safeName}" title="${schedLabel}" aria-label="${schedLabel}">
+                    <button type="button" class="row-icon-btn ${isExcluded ? 'is-excluded' : ''}" data-action="exclude" data-app="${safeName}" data-excluded="${isExcluded}" title="${escapeHtml(excludeLabel)}" aria-label="${escapeHtml(excludeLabel)}" aria-pressed="${isExcluded ? 'true' : 'false'}">
+                        ${ICONS.exclude}
+                    </button>
+                    <button type="button" class="row-icon-btn ${proc.has_schedule ? 'is-scheduled' : ''}" data-action="schedule" data-app="${safeName}" title="${escapeHtml(schedLabel)}" aria-label="${escapeHtml(schedLabel)}">
                         ${ICONS.clock}
                     </button>
-                    ${!suspended ? `
-                        <button type="button" class="act-btn" data-action="trim" data-app="${safeName}" title="Trim working set memory">
-                            ${ICONS.trim}<span>Trim</span>
-                        </button>
-                        <button type="button" class="act-btn act-btn-freeze" data-action="freeze" data-app="${safeName}" title="Freeze execution (0% CPU)">
-                            ${ICONS.freeze}<span>Freeze</span>
-                        </button>
-                    ` : `
-                        <button type="button" class="act-btn act-btn-resume" data-action="resume" data-app="${safeName}" title="Resume execution">
-                            ${ICONS.play}<span>Resume</span>
-                        </button>
-                    `}
+                    <span class="proc-state-actions" data-suspended="${suspended}"></span>
                 </div>
-            </div>
-        `;
-    }).join('');
+            `;
+            const actWrapInit = row.querySelector('.proc-state-actions');
+            actWrapInit.innerHTML = !suspended
+                ? `<button type="button" class="act-btn" data-action="trim" data-app="${safeName}" title="Trim working set memory">${ICONS.trim}<span>Trim</span></button>
+                   <button type="button" class="act-btn act-btn-freeze" data-action="freeze" data-app="${safeName}" title="Freeze execution (0% CPU)">${ICONS.freeze}<span>Freeze</span></button>`
+                : `<button type="button" class="act-btn act-btn-resume" data-action="resume" data-app="${safeName}" title="Resume execution">${ICONS.play}<span>Resume</span></button>`;
+        } else {
+            row.classList.toggle('is-suspended', suspended);
+
+            // Only touch pin button DOM when its pin state actually changed
+            const pinBtn = row.querySelector('[data-action="pin"]');
+            if (pinBtn && pinBtn.dataset.pinned !== String(isPinned)) {
+                pinBtn.dataset.pinned = String(isPinned);
+                pinBtn.classList.toggle('is-pinned', isPinned);
+                pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+                pinBtn.setAttribute('aria-label', pinLabel);
+                pinBtn.title = pinLabel;
+                pinBtn.innerHTML = isPinned ? ICONS.pinFilled : ICONS.pin;
+            }
+
+            const badgesEl = row.querySelector('.proc-badges');
+            if (badgesEl && badgesEl.innerHTML !== badgesHtml) {
+                badgesEl.innerHTML = badgesHtml;
+            }
+
+            const countEl = row.querySelector('.proc-count-cell');
+            const countText = proc.count > 1 ? String(proc.count) : '—';
+            if (countEl && countEl.textContent !== countText) {
+                countEl.textContent = countText;
+                countEl.title = `${proc.count} ${proc.count === 1 ? 'process' : 'processes'}`;
+            }
+
+            const memCell = row.querySelector('.proc-mem-cell');
+            if (memCell) memCell.title = `${managedShare}% of managed RAM`;
+            const memVal = row.querySelector('.proc-mem-val');
+            const memStr = formatMem(proc.memory);
+            if (memVal && memVal.textContent !== memStr) memVal.textContent = memStr;
+            const barFill = row.querySelector('.mem-bar-fill');
+            if (barFill) {
+                barFill.className = `mem-bar-fill ${barTier}`;
+                barFill.style.width = `${sharePct.toFixed(1)}%`;
+            }
+
+            const cpuEl = row.querySelector('.proc-cpu-val');
+            if (cpuEl) {
+                cpuEl.className = `proc-cpu-val ${cpuClass}`;
+                if (cpuEl.textContent !== cpuText) cpuEl.textContent = cpuText;
+            }
+
+            const exclBtn = row.querySelector('[data-action="exclude"]');
+            if (exclBtn && exclBtn.dataset.excluded !== String(isExcluded)) {
+                exclBtn.dataset.excluded = String(isExcluded);
+                exclBtn.classList.toggle('is-excluded', isExcluded);
+                exclBtn.setAttribute('aria-pressed', isExcluded ? 'true' : 'false');
+                exclBtn.setAttribute('aria-label', excludeLabel);
+                exclBtn.title = excludeLabel;
+            }
+
+            const schedBtn = row.querySelector('[data-action="schedule"]');
+            if (schedBtn) schedBtn.classList.toggle('is-scheduled', Boolean(proc.has_schedule));
+
+            const actWrap = row.querySelector('.proc-state-actions');
+            if (actWrap && actWrap.dataset.suspended !== String(suspended)) {
+                actWrap.dataset.suspended = String(suspended);
+                actWrap.innerHTML = !suspended
+                    ? `<button type="button" class="act-btn" data-action="trim" data-app="${safeName}" title="Trim working set memory">${ICONS.trim}<span>Trim</span></button>
+                       <button type="button" class="act-btn act-btn-freeze" data-action="freeze" data-app="${safeName}" title="Freeze execution (0% CPU)">${ICONS.freeze}<span>Freeze</span></button>`
+                    : `<button type="button" class="act-btn act-btn-resume" data-action="resume" data-app="${safeName}" title="Resume execution">${ICONS.play}<span>Resume</span></button>`;
+            }
+        }
+
+        if (row === cursor) {
+            cursor = cursor.nextElementSibling;
+        } else {
+            listEl.insertBefore(row, cursor);
+        }
+    }
+
+    for (const [key, el] of existingRows) {
+        if (!keepKeys.has(key)) el.remove();
+    }
+
     listEl.scrollTop = prevScroll;
 
     const modeText = state.safeMode ? 'Safe Mode' : 'Advanced Mode';
@@ -1179,7 +1582,8 @@ async function handleTogglePin(name) {
     const prevPinned = Boolean(proc.is_pinned);
     const nextPinned = !prevPinned;
 
-    // Update UI immediately — no waiting for full psutil scan
+    // Lock optimistic value so in-flight background polls cannot revert it
+    state.pendingPins.set(name, nextPinned);
     proc.is_pinned = nextPinned;
     updateFilterCounts();
     if (state.currentTab === 'processes') renderProcessList();
@@ -1188,18 +1592,21 @@ async function handleTogglePin(name) {
     try {
         const res = await apiCall('toggle_pin', name);
         if (res?.success) {
-            proc.is_pinned = Boolean(res.is_pinned);
-            showToast(`${proc.is_pinned ? 'Pinned' : 'Unpinned'} ${displayProcName(name)}.`, 'info');
+            const finalPinned = Boolean(res.is_pinned);
+            proc.is_pinned = finalPinned;
+            showToast(`${finalPinned ? 'Pinned' : 'Unpinned'} ${displayProcName(name)}.`, 'info');
         } else {
             throw new Error(res?.error || 'Pin failed');
         }
     } catch {
         // Roll back on failure
         proc.is_pinned = prevPinned;
+        showToast(`Failed to update pin state for ${name}.`, 'error');
+    } finally {
+        state.pendingPins.delete(name);
         updateFilterCounts();
         if (state.currentTab === 'processes') renderProcessList();
         else renderTriagePanel();
-        showToast(`Failed to update pin state for ${name}.`, 'error');
     }
 }
 
@@ -1289,6 +1696,275 @@ async function handleToggleSuspend(btn, name, shouldSuspend) {
             else renderTriagePanel();
         }
         showToast(err?.message || `Could not change state for ${name}.`, 'error');
+    }
+}
+
+async function handleBoost(btn) {
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = 'Boosting…';
+    setStatusBar('Boosting system memory…', 'scanning');
+
+    try {
+        const res = await apiCall('boost', state.safeMode);
+        if (res && res.success === false) {
+            throw new Error(res.error || 'Boost failed.');
+        }
+        const totalFreed = Number(res?.total_freed_mb ?? res?.freed_mb ?? 0);
+        const wsFreed = Number(res?.working_set_freed_mb ?? res?.trimmed_mb ?? res?.trim_freed_mb ?? 0);
+        const sbFreed = Number(res?.standby_reclaimed_mb ?? res?.standby_freed_mb ?? res?.reclaimed_mb ?? res?.purge_freed_mb ?? 0);
+
+        let msg = `Boost complete: freed ${formatMem(totalFreed)}`;
+        if (wsFreed > 0 || sbFreed > 0) {
+            msg += ` (${formatMem(wsFreed)} working set + ${formatMem(sbFreed)} standby)`;
+        }
+        showToast(msg, 'success');
+        await Promise.all([refreshProcesses(), refreshStats()]);
+    } catch (err) {
+        showToast(err?.message || 'Boost failed.', 'error');
+    } finally {
+        btn.innerHTML = origHtml;
+        btn.disabled = false;
+        setStatusBar(`Ready · ${state.safeMode ? 'Safe Mode' : 'Advanced Mode'}`, 'ready');
+    }
+}
+
+async function handlePurgeMemory(btn) {
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Purging…';
+    setStatusBar('Purging selected memory areas…', 'scanning');
+
+    try {
+        await saveRules(false);
+        const res = await apiCall('purge_memory');
+        if (res && res.success === false) {
+            throw new Error(res.error || 'Memory purge failed.');
+        }
+        const reclaimed = Number(res?.reclaimed_mb ?? res?.freed_mb ?? 0);
+        const failed = Array.isArray(res?.results) ? res.results.filter(r => !r.ok).length : 0;
+        if (failed > 0 && reclaimed <= 0) {
+            showToast(`Purge completed with ${failed} permission or API ${failed === 1 ? 'error' : 'errors'}.`, 'warn');
+        } else {
+            showToast(`Memory purge complete — reclaimed ${formatMem(reclaimed)}.`, 'success');
+        }
+        await refreshStats();
+    } catch (err) {
+        showToast(err?.message || 'Memory purge failed.', 'error');
+    } finally {
+        btn.textContent = origText;
+        btn.disabled = false;
+        setStatusBar(`Ready · ${state.safeMode ? 'Safe Mode' : 'Advanced Mode'}`, 'ready');
+    }
+}
+
+function updateRamBreakdownUI(breakdown, totalMb) {
+    const wrap = document.getElementById('ramBreakdown');
+    if (!wrap) return;
+    if (!breakdown || !(totalMb > 0)) {
+        wrap.hidden = true;
+        return;
+    }
+
+    const standby = Math.max(0, Number(breakdown.standby_mb) || 0);
+    const modified = Math.max(0, (Number(breakdown.modified_mb) || 0) + (Number(breakdown.modified_no_write_mb) || 0));
+    const free = Math.max(0, (Number(breakdown.free_mb) || 0) + (Number(breakdown.zero_mb) || 0));
+    const inUse = breakdown.in_use_mb != null
+        ? Math.max(0, Number(breakdown.in_use_mb))
+        : Math.max(0, totalMb - standby - modified - free);
+
+    const sum = Math.max(1, inUse + standby + modified + free);
+    const pct = (v) => `${((v / sum) * 100).toFixed(1)}%`;
+
+    const elInUse = document.getElementById('bdInUse');
+    const elStandby = document.getElementById('bdStandby');
+    const elModified = document.getElementById('bdModified');
+    const elFree = document.getElementById('bdFree');
+
+    if (elInUse) {
+        elInUse.style.width = pct(inUse);
+        elInUse.title = `In Use: ${formatMem(inUse)}`;
+    }
+    if (elStandby) {
+        elStandby.style.width = pct(standby);
+        elStandby.title = `Standby: ${formatMem(standby)}`;
+    }
+    if (elModified) {
+        elModified.style.width = pct(modified);
+        elModified.title = `Modified: ${formatMem(modified)}`;
+    }
+    if (elFree) {
+        elFree.style.width = pct(free);
+        elFree.title = `Free: ${formatMem(free)}`;
+    }
+    wrap.hidden = false;
+}
+
+function updatePrivilegeBadgesUI(privileges) {
+    const quotaEl = document.getElementById('privQuotaBadge');
+    const profileEl = document.getElementById('privProfileBadge');
+    if (!quotaEl || !profileEl) return;
+
+    const hasQuota = Boolean(privileges?.increase_quota);
+    const hasProfile = Boolean(privileges?.profile_single_process);
+
+    quotaEl.className = `badge ${hasQuota ? 'badge-mint' : 'badge-coral'}`;
+    quotaEl.title = `SeIncreaseQuotaPrivilege: ${hasQuota ? 'Enabled' : 'Not held (Admin required)'}`;
+
+    profileEl.className = `badge ${hasProfile ? 'badge-mint' : 'badge-coral'}`;
+    profileEl.title = `SeProfileSingleProcessPrivilege: ${hasProfile ? 'Enabled' : 'Not held (Admin required)'}`;
+}
+
+// --- Cleanup Tab (Scan-First Workflow) ---
+async function handleScanCleanup(btn, preserveResults = false) {
+    if (btn) {
+        btn.disabled = true;
+        btn.dataset.origHtml = btn.innerHTML;
+        btn.textContent = 'Scanning…';
+    }
+    setStatusBar('Scanning temporary caches…', 'scanning');
+
+    try {
+        const items = await apiCall('scan_cleanup');
+        if (!Array.isArray(items)) {
+            throw new Error(items?.error || 'Scan failed.');
+        }
+        state.cleanupItems = items;
+        if (!preserveResults) {
+            state.cleanupResults = {};
+        }
+        if (!state.cleanupHasScanned) {
+            state.cleanupSelected = new Set(
+                items.filter(item => item.default_selected).map(item => item.id)
+            );
+            state.cleanupHasScanned = true;
+        }
+        renderCleanupList();
+        updateCleanupSummary();
+        if (!preserveResults) {
+            const totalMb = items.reduce((sum, item) => sum + (Number(item.mb) || 0), 0);
+            showToast(`Scan complete — ${formatMem(totalMb)} reclaimable across ${items.length} categories.`, 'info');
+        }
+    } catch (err) {
+        showToast(err?.message || 'Cleanup scan failed.', 'error');
+    } finally {
+        if (btn) {
+            btn.innerHTML = btn.dataset.origHtml || 'Scan Now';
+            btn.disabled = false;
+        }
+        setStatusBar(`Ready · ${state.safeMode ? 'Safe Mode' : 'Advanced Mode'}`, 'ready');
+    }
+}
+
+function renderCleanupList() {
+    const listEl = document.getElementById('cleanupList');
+    if (!listEl) return;
+
+    if (!state.cleanupItems || state.cleanupItems.length === 0) {
+        listEl.innerHTML = `
+            <div class="empty-state">
+                ${ICONS.search}
+                <p>No cleanup categories found.</p>
+            </div>
+        `;
+        return;
+    }
+
+    listEl.innerHTML = state.cleanupItems.map(item => {
+        const safeId = escapeHtml(item.id);
+        const checked = state.cleanupSelected.has(item.id);
+        const res = state.cleanupResults[item.id];
+        let resultHtml = '';
+        if (res) {
+            if (res.error) {
+                resultHtml = `<span class="cleanup-result is-error">${escapeHtml(res.error)}</span>`;
+            } else {
+                const freed = formatMem(res.freed_mb ?? 0);
+                const skipped = Number(res.skipped_locked_count) || 0;
+                resultHtml = `<span class="cleanup-result">Freed ${freed} · ${skipped} in-use skipped</span>`;
+            }
+        }
+
+        const fileCount = Number(item.file_count) || 0;
+        return `
+            <label class="cleanup-row">
+                <input type="checkbox" class="cleanup-check" data-cleanup-id="${safeId}" ${checked ? 'checked' : ''}>
+                <div class="cleanup-info">
+                    <div class="cleanup-title-row">
+                        <span class="cleanup-label">${escapeHtml(item.label)}</span>
+                        ${item.requires_admin ? `<span class="badge badge-amber">ADMIN</span>` : ''}
+                    </div>
+                    <span class="cleanup-desc">${escapeHtml(item.description)}</span>
+                    ${resultHtml}
+                </div>
+                <div class="cleanup-meta">
+                    <span class="cleanup-size">${formatMem(item.mb)}</span>
+                    <span class="cleanup-files">${fileCount} ${fileCount === 1 ? 'file' : 'files'}</span>
+                </div>
+            </label>
+        `;
+    }).join('');
+}
+
+function updateCleanupSummary() {
+    const summaryEl = document.getElementById('cleanupSelectedSummary');
+    const cleanBtn = document.getElementById('cleanSelectedBtn');
+    const selectedItems = state.cleanupItems.filter(item => state.cleanupSelected.has(item.id));
+    const totalMb = selectedItems.reduce((sum, item) => sum + (Number(item.mb) || 0), 0);
+
+    if (summaryEl) {
+        summaryEl.textContent = `${selectedItems.length} selected · ${formatMem(totalMb)}`;
+    }
+    if (cleanBtn) {
+        cleanBtn.disabled = selectedItems.length === 0;
+    }
+}
+
+async function handleRunCleanup(btn) {
+    const selectedIds = Array.from(state.cleanupSelected);
+    if (selectedIds.length === 0) return;
+
+    const selectedItems = state.cleanupItems.filter(item => state.cleanupSelected.has(item.id));
+    const totalMb = selectedItems.reduce((sum, item) => sum + (Number(item.mb) || 0), 0);
+    const includesRecycleBin = selectedIds.includes('recycle_bin');
+
+    if (includesRecycleBin || totalMb > 500) {
+        const reason = includesRecycleBin
+            ? 'Your selection includes the Recycle Bin, which will be permanently emptied.'
+            : `You are about to remove approximately ${formatMem(totalMb)} of cached files.`;
+        const confirmed = await showConfirm({
+            title: 'Proceed with cleanup?',
+            message: `${reason} In-use files will be safely skipped.`,
+            confirmLabel: 'Clean Selected',
+            danger: true
+        });
+        if (!confirmed) return;
+    }
+
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Cleaning…';
+    setStatusBar('Cleaning selected temporary caches…', 'scanning');
+
+    try {
+        const res = await apiCall('run_cleanup', selectedIds);
+        if (res && res.error) {
+            throw new Error(res.error);
+        }
+        const resultsArr = Array.isArray(res?.results) ? res.results : [];
+        const map = {};
+        resultsArr.forEach(r => { map[r.id] = r; });
+        state.cleanupResults = map;
+
+        const freedMb = Number(res?.total_freed_mb ?? 0);
+        showToast(`Cleanup complete — freed ${formatMem(freedMb)}.`, 'success');
+        await handleScanCleanup(document.getElementById('scanCleanupBtn'), true);
+    } catch (err) {
+        showToast(err?.message || 'Cleanup failed.', 'error');
+    } finally {
+        btn.textContent = origText;
+        updateCleanupSummary();
+        setStatusBar(`Ready · ${state.safeMode ? 'Safe Mode' : 'Advanced Mode'}`, 'ready');
     }
 }
 
@@ -1530,6 +2206,10 @@ function populateAppDropdowns() {
             names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
         el.value = current;
     });
+    const datalist = document.getElementById('exclusionDatalist');
+    if (datalist) {
+        datalist.innerHTML = names.map(n => `<option value="${escapeHtml(n)}"></option>`).join('');
+    }
 }
 
 // --- Rules & Safety ---
@@ -1539,7 +2219,33 @@ async function loadRules() {
         if (!rules || rules.error) return;
         state.rules = {
             periodic_trim: rules.periodic_trim || {},
-            ram_threshold: rules.ram_threshold || { enabled: false, threshold: 80, apps: [] }
+            ram_threshold: rules.ram_threshold || { enabled: false, threshold: 80, apps: [] },
+            auto_trim: {
+                enabled: Boolean(rules.auto_trim?.enabled),
+                threshold: Number(rules.auto_trim?.threshold) || 85,
+                cooldown_minutes: Number(rules.auto_trim?.cooldown_minutes) || 5,
+                areas: Array.isArray(rules.auto_trim?.areas) ? rules.auto_trim.areas : ['standby_low'],
+                last_run: Number(rules.auto_trim?.last_run) || 0
+            },
+            exclusions: Array.isArray(rules.exclusions) ? rules.exclusions : [],
+            memory_areas: {
+                standby_low: rules.memory_areas?.standby_low !== false,
+                standby_full: Boolean(rules.memory_areas?.standby_full),
+                modified: Boolean(rules.memory_areas?.modified),
+                file_cache: Boolean(rules.memory_areas?.file_cache),
+                combine_pages: Boolean(rules.memory_areas?.combine_pages),
+                working_sets: Boolean(rules.memory_areas?.working_sets)
+            },
+            safety: {
+                auto_resume_on_exit: rules.safety?.auto_resume_on_exit !== false,
+                game_mode_pause_trim: rules.safety?.game_mode_pause_trim !== false,
+                skip_foreground_on_trim_all: rules.safety?.skip_foreground_on_trim_all !== false
+            },
+            hotkey: {
+                enabled: Boolean(rules.hotkey?.enabled),
+                combo: rules.hotkey?.combo || 'Ctrl+Alt+M'
+            },
+            run_at_startup: Boolean(rules.run_at_startup)
         };
 
         const cfg = state.rules.ram_threshold;
@@ -1548,10 +2254,65 @@ async function loadRules() {
         document.getElementById('ramLimitSliderVal').textContent = `${cfg.threshold || 80}%`;
         document.getElementById('ramLimitSettings').classList.toggle('is-disabled', !cfg.enabled);
 
+        // Memory cleaning areas
+        const areaMap = state.rules.memory_areas || {};
+        document.querySelectorAll('[data-clean-area]').forEach(cb => {
+            cb.checked = Boolean(areaMap[cb.dataset.cleanArea]);
+        });
+
+        // Global auto-trim
+        const at = state.rules.auto_trim;
+        const atToggle = document.getElementById('autoTrimToggle');
+        const atSlider = document.getElementById('autoTrimSlider');
+        const atSliderVal = document.getElementById('autoTrimSliderVal');
+        const atCooldown = document.getElementById('autoTrimCooldown');
+        const atSettings = document.getElementById('autoTrimSettings');
+        if (atToggle) atToggle.checked = Boolean(at.enabled);
+        if (atSlider) atSlider.value = at.threshold;
+        if (atSliderVal) atSliderVal.textContent = `${at.threshold}%`;
+        if (atCooldown) atCooldown.value = at.cooldown_minutes;
+        if (atSettings) atSettings.classList.toggle('is-disabled', !at.enabled);
+
+        // Safety & system controls
+        const autoResumeEl = document.getElementById('autoResumeExitToggle');
+        const gamePauseEl = document.getElementById('gameModePauseToggle');
+        const skipFgEl = document.getElementById('skipForegroundTrimToggle');
+        const hotkeyToggleEl = document.getElementById('hotkeyToggle');
+        const hotkeyComboEl = document.getElementById('hotkeyComboInput');
+        const startupEl = document.getElementById('startupToggle');
+        if (autoResumeEl) autoResumeEl.checked = Boolean(state.rules.safety.auto_resume_on_exit);
+        if (gamePauseEl) gamePauseEl.checked = Boolean(state.rules.safety.game_mode_pause_trim);
+        if (skipFgEl) skipFgEl.checked = Boolean(state.rules.safety.skip_foreground_on_trim_all);
+        if (hotkeyToggleEl) hotkeyToggleEl.checked = Boolean(state.rules.hotkey.enabled);
+        if (hotkeyComboEl) hotkeyComboEl.value = state.rules.hotkey.combo || 'Ctrl+Alt+M';
+        if (startupEl) startupEl.checked = Boolean(state.rules.run_at_startup);
+
         renderThresholdChips();
+        renderExclusionChips();
     } catch {
         showToast('Failed to load automation rules.', 'error');
     }
+}
+
+function renderExclusionChips() {
+    const container = document.getElementById('exclusionChips');
+    if (!container) return;
+    const items = state.rules.exclusions || [];
+
+    if (items.length === 0) {
+        container.innerHTML = `<span style="font-size:11.5px;color:var(--text-muted);">No excluded processes.</span>`;
+        return;
+    }
+
+    container.innerHTML = items.map(app => {
+        const safeApp = escapeHtml(app);
+        return `
+            <span class="app-chip">
+                <span>${safeApp}</span>
+                <button type="button" class="chip-remove" data-remove-exclusion="${safeApp}" aria-label="Remove ${safeApp}">${ICONS.close}</button>
+            </span>
+        `;
+    }).join('');
 }
 
 function renderThresholdChips() {
@@ -1674,24 +2435,87 @@ function showConfirm({ title, message, confirmLabel = 'Confirm', danger = true }
 }
 
 // --- Non-Blocking Toast Notifications ---
-function showToast(message, type = 'info') {
+const TOAST_ICONS = {
+    success: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+    info: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+    warn: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    error: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>`
+};
+
+function dismissToast(toast) {
+    if (!toast || toast.dataset.leaving === '1') return;
+    toast.dataset.leaving = '1';
+    if (toast._timerId) clearTimeout(toast._timerId);
+    toast.classList.add('is-leaving');
+    setTimeout(() => toast.remove(), 220);
+}
+
+function showToast(message, type = 'info', durationMs = 3400) {
     const region = document.getElementById('toastRegion');
     if (!region) return;
 
-    const toast = document.createElement('div');
-    toast.className = `toast toast-${type}`;
-    toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
-    toast.innerHTML = `<span class="toast-dot" aria-hidden="true"></span><span>${escapeHtml(message)}</span>`;
-    region.appendChild(toast);
+    const safeType = TOAST_ICONS[type] ? type : 'info';
+    const text = String(message ?? '');
 
-    while (region.children.length > 4) {
-        region.removeChild(region.firstChild);
+    // Deduplicate identical active toast by restarting its timer instead of stacking spam
+    const existing = Array.from(region.children).find(
+        el => el.dataset.leaving !== '1' && el.dataset.msg === text && el.dataset.type === safeType
+    );
+    if (existing) {
+        if (existing._timerId) clearTimeout(existing._timerId);
+        const bar = existing.querySelector('.toast-progress-bar');
+        if (bar) {
+            bar.style.animation = 'none';
+            void bar.offsetWidth;
+            bar.style.animation = `toast-progress ${durationMs}ms linear forwards`;
+        }
+        existing._timerId = setTimeout(() => dismissToast(existing), durationMs);
+        existing.classList.remove('is-pulsing');
+        void existing.offsetWidth;
+        existing.classList.add('is-pulsing');
+        return;
     }
 
-    setTimeout(() => {
-        toast.classList.add('is-leaving');
-        setTimeout(() => toast.remove(), 200);
-    }, 3200);
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${safeType}`;
+    toast.dataset.msg = text;
+    toast.dataset.type = safeType;
+    toast.setAttribute('role', safeType === 'error' ? 'alert' : 'status');
+    toast.style.setProperty('--toast-duration', `${durationMs}ms`);
+    toast.innerHTML = `
+        <span class="toast-icon" aria-hidden="true">${TOAST_ICONS[safeType]}</span>
+        <span class="toast-text">${escapeHtml(text)}</span>
+        <button type="button" class="toast-close" aria-label="Dismiss notification">${ICONS.close}</button>
+        <span class="toast-progress" aria-hidden="true"><span class="toast-progress-bar"></span></span>
+    `;
+
+    let remaining = durationMs;
+    let startedAt = Date.now();
+    const startTimer = (ms) => {
+        startedAt = Date.now();
+        toast._timerId = setTimeout(() => dismissToast(toast), ms);
+    };
+
+    toast.querySelector('.toast-close')?.addEventListener('click', () => dismissToast(toast));
+    toast.addEventListener('mouseenter', () => {
+        if (toast._timerId) clearTimeout(toast._timerId);
+        remaining = Math.max(400, remaining - (Date.now() - startedAt));
+        toast.classList.add('is-paused');
+    });
+    toast.addEventListener('mouseleave', () => {
+        toast.classList.remove('is-paused');
+        startTimer(remaining);
+    });
+
+    region.appendChild(toast);
+
+    // Keep at most 4 active notifications on screen
+    const active = Array.from(region.children).filter(el => el.dataset.leaving !== '1');
+    while (active.length > 4) {
+        dismissToast(active.shift());
+    }
+
+    startTimer(durationMs);
 }
 
 function setStatusBar(text, mode = 'ready') {
@@ -1707,29 +2531,75 @@ function setupMockApi() {
     const mockState = {
         ramPct: 58,
         cpuPct: 16.4,
+        sessionFreedMb: 428.5,
+        savingsHistory: [],
         pinned: new Set(['chrome.exe', 'discord.exe']),
         suspended: new Set(['spotify.exe']),
         rules: {
             periodic_trim: { 'chrome.exe': { enabled: true, interval: 15, last_run: Date.now() / 1000 } },
-            ram_threshold: { enabled: true, threshold: 85, apps: ['chrome.exe', 'zen.exe'] }
+            ram_threshold: { enabled: true, threshold: 85, apps: ['chrome.exe', 'zen.exe'] },
+            auto_trim: { enabled: false, threshold: 82, cooldown_minutes: 5, areas: ['standby_low'], last_run: 0 },
+            exclusions: ['obs64.exe'],
+            memory_areas: {
+                standby_low: true,
+                standby_full: false,
+                modified: false,
+                file_cache: false,
+                combine_pages: false,
+                working_sets: false
+            },
+            safety: {
+                auto_resume_on_exit: true,
+                game_mode_pause_trim: true,
+                skip_foreground_on_trim_all: true
+            },
+            hotkey: { enabled: false, combo: 'Ctrl+Alt+M' },
+            run_at_startup: false
         },
+        cleanup: [
+            { id: 'user_temp', label: 'User Temp Files', description: 'Temporary files in %TEMP%.', default_selected: true, requires_admin: false, mb: 312.4, file_count: 842 },
+            { id: 'windows_temp', label: 'Windows Temp Files', description: 'System temporary files in %WINDIR%\\Temp.', default_selected: true, requires_admin: true, mb: 96.8, file_count: 134 },
+            { id: 'browser_cache', label: 'Browser Cache', description: 'Disk and code caches for Edge, Chrome, Brave, and Firefox.', default_selected: true, requires_admin: false, mb: 628.2, file_count: 4210 },
+            { id: 'crash_dumps', label: 'Crash Dumps', description: 'Application CrashDumps and Windows Minidump files.', default_selected: true, requires_admin: false, mb: 44.0, file_count: 5 },
+            { id: 'recycle_bin', label: 'Recycle Bin', description: 'Deleted files waiting in the Windows Recycle Bin.', default_selected: false, requires_admin: false, mb: 185.6, file_count: 23 },
+            { id: 'windows_update', label: 'Windows Update Cache', description: 'Downloaded update packages in SoftwareDistribution\\Download.', default_selected: false, requires_admin: true, mb: 410.0, file_count: 18 },
+            { id: 'shader_cache', label: 'GPU Shader Cache', description: 'Direct3D, NVIDIA, and AMD compiled shader caches.', default_selected: false, requires_admin: false, mb: 129.3, file_count: 291 }
+        ],
         presets: {
             'Gaming Mode': { 'chrome.exe': 'Suspend', 'discord.exe': 'Trim', 'spotify.exe': 'Suspend' },
             'Focus Clean': { 'chrome.exe': 'Trim', 'code.exe': 'Trim' },
             'Deep Freeze': { 'steam.exe': 'Trim & Suspend', 'discord.exe': 'Suspend' }
         },
         procs: [
-            { name: 'zen.exe', memory: 2840.6, count: 20, cpu: 6.4, is_critical: false },
-            { name: 'chrome.exe', memory: 1420.5, count: 16, cpu: 12.8, is_critical: false },
-            { name: 'Discord.exe', memory: 618.2, count: 6, cpu: 4.1, is_critical: false },
-            { name: 'code.exe', memory: 892.4, count: 9, cpu: 2.3, is_critical: false },
-            { name: 'steam.exe', memory: 412.8, count: 4, cpu: 0.4, is_critical: false },
-            { name: 'spotify.exe', memory: 184.0, count: 5, cpu: 0.0, is_critical: false },
-            { name: 'NVIDIA Overlay.exe', memory: 310.5, count: 5, cpu: 1.2, is_critical: false },
-            { name: 'WhatsApp.Root.exe', memory: 148.2, count: 1, cpu: 0.2, is_critical: false },
-            { name: 'explorer.exe', memory: 215.4, count: 1, cpu: 0.8, is_critical: true },
-            { name: 'dwm.exe', memory: 164.0, count: 1, cpu: 2.4, is_critical: true }
+            { name: 'zen.exe', memory: 2840.6, count: 20, cpu: 6.4, is_critical: false, high_churn: false },
+            { name: 'chrome.exe', memory: 1420.5, count: 16, cpu: 12.8, is_critical: false, high_churn: true },
+            { name: 'Discord.exe', memory: 618.2, count: 6, cpu: 4.1, is_critical: false, high_churn: false },
+            { name: 'code.exe', memory: 892.4, count: 9, cpu: 2.3, is_critical: false, high_churn: false },
+            { name: 'steam.exe', memory: 412.8, count: 4, cpu: 0.4, is_critical: false, high_churn: false },
+            { name: 'spotify.exe', memory: 184.0, count: 5, cpu: 0.0, is_critical: false, high_churn: false },
+            { name: 'NVIDIA Overlay.exe', memory: 310.5, count: 5, cpu: 1.2, is_critical: false, high_churn: false },
+            { name: 'WhatsApp.Root.exe', memory: 148.2, count: 1, cpu: 0.2, is_critical: false, high_churn: false },
+            { name: 'explorer.exe', memory: 215.4, count: 1, cpu: 0.8, is_critical: true, high_churn: false },
+            { name: 'dwm.exe', memory: 164.0, count: 1, cpu: 2.4, is_critical: true, high_churn: false }
         ]
+    };
+
+    const makeBreakdown = () => {
+        const totalMb = 16 * 1024;
+        const usedMb = totalMb * (mockState.ramPct / 100);
+        const remaining = Math.max(0, totalMb - usedMb);
+        const standby = +(remaining * 0.56).toFixed(1);
+        const modified = +(totalMb * 0.032).toFixed(1);
+        const free = +(Math.max(0, remaining - standby)).toFixed(1);
+        return {
+            zero_mb: +(free * 0.25).toFixed(1),
+            free_mb: +(free * 0.75).toFixed(1),
+            modified_mb: modified,
+            modified_no_write_mb: 12.4,
+            standby_mb: standby,
+            standby_low_priority_mb: +(standby * 0.28).toFixed(1),
+            bad_mb: 0.0
+        };
     };
 
     window.pywebview = {
@@ -1746,9 +2616,15 @@ function setupMockApi() {
                     cpu_percent: +mockState.cpuPct.toFixed(1),
                     cpu_count: 12,
                     total_processes: 214,
-                    suspended_count: mockState.suspended.size
+                    suspended_count: mockState.suspended.size,
+                    mem_breakdown: makeBreakdown(),
+                    privileges: { increase_quota: true, profile_single_process: true },
+                    session_freed_mb: +mockState.sessionFreedMb.toFixed(1),
+                    fullscreen_active: false
                 };
             },
+            get_memory_breakdown: async () => makeBreakdown(),
+            get_savings_history: async () => mockState.savingsHistory.slice(),
             get_processes: async (query, safe) => {
                 return mockState.procs
                     .filter(p => !safe || !p.is_critical)
@@ -1771,6 +2647,8 @@ function setupMockApi() {
                 if (!p) return { success: false, error: 'Not found' };
                 const freed = +(p.memory * 0.28).toFixed(1);
                 p.memory = +(p.memory - freed).toFixed(1);
+                mockState.sessionFreedMb += freed;
+                mockState.savingsHistory.push({ ts: Date.now() / 1000, action: 'trim', freed_mb: freed, app: name });
                 return { success: true, new_memory: p.memory, freed_mb: freed };
             },
             toggle_pin: async (name) => {
@@ -1783,6 +2661,10 @@ function setupMockApi() {
             save_rules: async (rules) => {
                 mockState.rules = JSON.parse(JSON.stringify(rules));
                 return { success: true };
+            },
+            set_run_at_startup: async (enabled) => {
+                mockState.rules.run_at_startup = Boolean(enabled);
+                return { success: true, enabled: Boolean(enabled) };
             },
             get_presets: async () => JSON.parse(JSON.stringify(mockState.presets)),
             save_presets: async (presets) => {
@@ -1801,15 +2683,85 @@ function setupMockApi() {
             },
             trim_all: async (safe) => {
                 let count = 0, freed = 0;
+                const excl = new Set((mockState.rules.exclusions || []).map(x => String(x).toLowerCase()));
                 mockState.procs.forEach(p => {
-                    if ((!safe || !p.is_critical) && !mockState.suspended.has(p.name)) {
+                    if ((!safe || !p.is_critical) && !mockState.suspended.has(p.name) && !excl.has(p.name.toLowerCase())) {
                         const f = +(p.memory * 0.18).toFixed(1);
                         p.memory = +(p.memory - f).toFixed(1);
                         freed += f;
                         count++;
                     }
                 });
+                mockState.sessionFreedMb += freed;
+                mockState.savingsHistory.push({ ts: Date.now() / 1000, action: 'trim_all', freed_mb: +freed.toFixed(1) });
                 return { success: true, count, freed_mb: +freed.toFixed(1) };
+            },
+            boost: async (safe) => {
+                let wsFreed = 0;
+                let count = 0;
+                const excl = new Set((mockState.rules.exclusions || []).map(x => String(x).toLowerCase()));
+                mockState.procs.forEach(p => {
+                    if ((!safe || !p.is_critical) && !mockState.suspended.has(p.name) && !excl.has(p.name.toLowerCase())) {
+                        const f = +(p.memory * 0.22).toFixed(1);
+                        p.memory = +(p.memory - f).toFixed(1);
+                        wsFreed += f;
+                        count++;
+                    }
+                });
+                const sbFreed = 612.0;
+                const totalFreed = +(wsFreed + sbFreed).toFixed(1);
+                mockState.ramPct = Math.max(32, mockState.ramPct - 9);
+                mockState.sessionFreedMb += totalFreed;
+                mockState.savingsHistory.push({ ts: Date.now() / 1000, action: 'boost', freed_mb: totalFreed });
+                return {
+                    success: true,
+                    trimmed_count: count,
+                    skipped: 0,
+                    working_set_freed_mb: +wsFreed.toFixed(1),
+                    standby_reclaimed_mb: sbFreed,
+                    total_freed_mb: totalFreed,
+                    area_results: [{ ok: true, area: 'standby_low', status: 0, error: null, pages_combined: 0 }]
+                };
+            },
+            purge_memory: async () => {
+                const areaMap = mockState.rules.memory_areas || { standby_low: true };
+                const areas = Object.keys(areaMap).filter(k => areaMap[k]);
+                const reclaimed = +(areas.length * 245.5).toFixed(1);
+                mockState.sessionFreedMb += reclaimed;
+                mockState.ramPct = Math.max(34, mockState.ramPct - 4);
+                return {
+                    results: areas.map(a => ({ ok: true, area: a, status: 0, error: null, pages_combined: a === 'combine_pages' ? 4820 : 0 })),
+                    reclaimed_mb: reclaimed
+                };
+            },
+            scan_cleanup: async () => mockState.cleanup.map(item => ({ ...item, bytes: Math.round(item.mb * 1024 * 1024) })),
+            run_cleanup: async (ids) => {
+                const selected = new Set(Array.isArray(ids) ? ids : []);
+                const results = [];
+                let totalFreed = 0;
+                mockState.cleanup.forEach(item => {
+                    if (!selected.has(item.id)) return;
+                    const origCount = item.file_count;
+                    const skipped = item.id === 'recycle_bin' ? 0 : Math.min(origCount, 3);
+                    const freedMb = +(item.mb * 0.92).toFixed(1);
+                    item.mb = +(Math.max(0, item.mb - freedMb)).toFixed(1);
+                    item.file_count = skipped;
+                    totalFreed += freedMb;
+                    results.push({
+                        id: item.id,
+                        label: item.label,
+                        freed_bytes: Math.round(freedMb * 1024 * 1024),
+                        freed_mb: freedMb,
+                        deleted_count: Math.max(0, origCount - skipped),
+                        skipped_locked_count: skipped,
+                        error: null
+                    });
+                });
+                return {
+                    results,
+                    total_freed_bytes: Math.round(totalFreed * 1024 * 1024),
+                    total_freed_mb: +totalFreed.toFixed(1)
+                };
             },
             minimize_to_tray: async () => ({ success: true }),
             exit_app: async () => ({ success: true })

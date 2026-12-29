@@ -176,6 +176,17 @@ class ProcessManager:
         return success
 
     @staticmethod
+    def get_foreground_process_name() -> str | None:
+        """Return the executable name of the active foreground window, or None."""
+        try:
+            pid = get_active_window_pid()
+            if pid:
+                return psutil.Process(pid).name()
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
     def get_visible_windows_info():
         visible_map = {}
         def enum_window_callback(hwnd, _):

@@ -48,12 +48,9 @@
                 </button>
                 <button type="button" class="nav-item" data-tab="processes" role="tab" aria-selected="false" aria-controls="tab-processes" aria-label="Processes" title="Processes">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M3 6h18"/>
-                        <path d="M3 12h18"/>
-                        <path d="M3 18h18"/>
-                        <circle cx="7" cy="6" r="1" fill="currentColor"/>
-                        <circle cx="14" cy="12" r="1" fill="currentColor"/>
-                        <circle cx="9" cy="18" r="1" fill="currentColor"/>
+                        <path d="M4 6h16"/>
+                        <path d="M4 12h16"/>
+                        <path d="M4 18h10"/>
                     </svg>
                     <span class="nav-label">Processes</span>
                     <span class="nav-count" id="navProcCount" hidden>0</span>
@@ -63,6 +60,16 @@
                         <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                     </svg>
                     <span class="nav-label">Presets</span>
+                </button>
+                <button type="button" class="nav-item" data-tab="cleanup" role="tab" aria-selected="false" aria-controls="tab-cleanup" aria-label="Cleanup" title="Cleanup">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="3 6 5 6 21 6"/>
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                        <path d="M10 11v6"/>
+                        <path d="M14 11v6"/>
+                        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+                    </svg>
+                    <span class="nav-label">Cleanup</span>
                 </button>
                 <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false" aria-controls="tab-settings" aria-label="Rules and Safety" title="Rules &amp; Safety">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -75,7 +82,7 @@
 
             <div class="sidebar-footer">
                 <div class="sidebar-meta">
-                    <span class="version-tag" translate="no">v3.1</span>
+                    <span class="version-tag" translate="no">v3.2</span>
                     <span class="badge badge-amber">ADMIN</span>
                 </div>
                 <div class="sidebar-footer-actions">
@@ -131,6 +138,13 @@
                         </svg>
                         <span class="btn-label">Trim All</span>
                     </button>
+
+                    <button type="button" class="btn btn-secondary" id="headerBoostBtn" title="Trim eligible working sets and purge standby memory">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+                        </svg>
+                        <span class="btn-label">Boost</span>
+                    </button>
                 </div>
             </header>
 
@@ -148,7 +162,24 @@
                             <div class="meter-track" aria-hidden="true">
                                 <div class="meter-fill meter-cryo" id="ramProgressBar" style="width: 0%;"></div>
                             </div>
-                            <div class="kpi-foot" id="ramAvailableText">— available</div>
+                            <div class="ram-breakdown" id="ramBreakdown" hidden>
+                                <div class="meter-track meter-segmented breakdown-bar" aria-hidden="true">
+                                    <div class="meter-seg seg-inuse" id="bdInUse" style="width: 0%;"></div>
+                                    <div class="meter-seg seg-standby" id="bdStandby" style="width: 0%;"></div>
+                                    <div class="meter-seg seg-modified" id="bdModified" style="width: 0%;"></div>
+                                    <div class="meter-seg seg-free" id="bdFree" style="width: 0%;"></div>
+                                </div>
+                                <div class="breakdown-legend" aria-label="Memory breakdown">
+                                    <span class="bd-item"><span class="bd-dot seg-inuse"></span>In Use</span>
+                                    <span class="bd-item"><span class="bd-dot seg-standby"></span>Standby</span>
+                                    <span class="bd-item"><span class="bd-dot seg-modified"></span>Modified</span>
+                                    <span class="bd-item"><span class="bd-dot seg-free"></span>Free</span>
+                                </div>
+                            </div>
+                            <div class="kpi-foot kpi-foot-split">
+                                <span id="ramAvailableText">— available</span>
+                                <span class="session-freed" id="sessionFreedText" hidden>Session freed: 0 MB</span>
+                            </div>
                         </div>
 
                         <div class="kpi-card">
@@ -239,7 +270,7 @@
                 <!-- TAB 2: PROCESSES -->
                 <section class="tab-content" id="tab-processes" role="tabpanel" aria-labelledby="tabTitle">
                     <div class="process-toolbar">
-                        <div class="toolbar-left">
+                        <div class="toolbar-row">
                             <div class="search-field">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <circle cx="11" cy="11" r="8"/>
@@ -254,30 +285,60 @@
                                 <kbd class="kbd-hint" id="searchKbdHint" aria-hidden="true">/</kbd>
                             </div>
 
-                            <div class="segmented-control" role="group" aria-label="Filter processes by state">
-                                <button type="button" class="segment-btn active" data-filter="all">All <span class="seg-count" id="countAll">0</span></button>
-                                <button type="button" class="segment-btn" data-filter="pinned">Pinned <span class="seg-count" id="countPinned">0</span></button>
-                                <button type="button" class="segment-btn" data-filter="suspended">Suspended <span class="seg-count" id="countSuspended">0</span></button>
-                                <button type="button" class="segment-btn" data-filter="scheduled">Scheduled <span class="seg-count" id="countScheduled">0</span></button>
+                            <div class="toolbar-filters-right">
+                                <label class="sr-only" for="minMemFilter">Minimum RAM</label>
+                                <select id="minMemFilter" class="styled-select" aria-label="Minimum memory filter">
+                                    <option value="0">Any RAM</option>
+                                    <option value="100">&gt; 100 MB</option>
+                                    <option value="250">&gt; 250 MB</option>
+                                    <option value="500">&gt; 500 MB</option>
+                                    <option value="1024">&gt; 1 GB</option>
+                                </select>
+
+                                <label class="sr-only" for="tagFilterSelect">Tag filter</label>
+                                <select id="tagFilterSelect" class="styled-select" aria-label="Category filter">
+                                    <option value="all">All Tags</option>
+                                    <option value="heavy_cpu">CPU &gt; 5%</option>
+                                    <option value="multi_proc">Multi-proc</option>
+                                    <option value="excluded">Excluded</option>
+                                    <option value="hide_system">Hide System</option>
+                                </select>
+
+                                <button type="button" class="btn btn-ghost btn-sm" id="resetFiltersBtn" hidden>Reset</button>
+                                <button type="button" class="btn btn-ghost btn-sm" id="resumeAllBtn" title="Resume all suspended processes">Resume All</button>
                             </div>
                         </div>
 
-                        <div class="toolbar-right">
-                            <button type="button" class="btn btn-ghost btn-sm" id="resumeAllBtn" title="Resume all suspended processes">Resume All</button>
-                            <label class="sr-only" for="sortBySelect">Sort processes</label>
-                            <select id="sortBySelect" class="styled-select" aria-label="Sort processes">
-                                <option value="memory">Sort: RAM</option>
-                                <option value="cpu">Sort: CPU</option>
-                                <option value="name">Sort: Name</option>
-                            </select>
+                        <div class="toolbar-row toolbar-row-sub">
+                            <div class="segmented-control" role="group" aria-label="Filter processes by state">
+                                <button type="button" class="segment-btn active" data-filter="all">All <span class="seg-count" id="countAll">0</span></button>
+                                <button type="button" class="segment-btn" data-filter="pinned">Pinned <span class="seg-count" id="countPinned">0</span></button>
+                                <button type="button" class="segment-btn" data-filter="running">Running <span class="seg-count" id="countRunning">0</span></button>
+                                <button type="button" class="segment-btn" data-filter="suspended">Frozen <span class="seg-count" id="countSuspended">0</span></button>
+                                <button type="button" class="segment-btn" data-filter="scheduled">Scheduled <span class="seg-count" id="countScheduled">0</span></button>
+                                <button type="button" class="segment-btn" data-filter="high_churn">High Churn <span class="seg-count" id="countHighChurn">0</span></button>
+                            </div>
+
+                            <div class="proc-summary" id="procSummary" aria-live="polite">
+                                <span id="procSummaryText">0 apps · 0 MB · 0.0% CPU</span>
+                            </div>
                         </div>
                     </div>
 
                     <div class="table-surface">
                         <div class="proc-table-head" role="row">
-                            <span class="col-process">Process</span>
-                            <span class="col-memory">Memory</span>
-                            <span class="col-cpu">CPU</span>
+                            <button type="button" class="sort-col col-process" data-sort="name" aria-sort="none">
+                                <span>Process</span><span class="sort-arrow" aria-hidden="true"></span>
+                            </button>
+                            <button type="button" class="sort-col col-count" data-sort="count" aria-sort="none">
+                                <span>Procs</span><span class="sort-arrow" aria-hidden="true"></span>
+                            </button>
+                            <button type="button" class="sort-col col-memory is-sorted" data-sort="memory" aria-sort="descending">
+                                <span>Memory</span><span class="sort-arrow" aria-hidden="true">↓</span>
+                            </button>
+                            <button type="button" class="sort-col col-cpu" data-sort="cpu" aria-sort="none">
+                                <span>CPU</span><span class="sort-arrow" aria-hidden="true"></span>
+                            </button>
                             <span class="col-actions">Actions</span>
                         </div>
                         <div class="proc-table-body" id="processList" role="list">
@@ -306,7 +367,42 @@
                     </div>
                 </section>
 
-                <!-- TAB 4: RULES & SAFETY -->
+                <!-- TAB 4: CLEANUP -->
+                <section class="tab-content" id="tab-cleanup" role="tabpanel" aria-labelledby="tabTitle">
+                    <div class="panel cleanup-panel">
+                        <div class="panel-header cleanup-topbar">
+                            <div>
+                                <h3>Temporary Cache Cleanup</h3>
+                                <p class="panel-subtitle">Scans temporary caches only. Never touches the registry or personal files.</p>
+                            </div>
+                            <button type="button" class="btn btn-primary" id="scanCleanupBtn">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <circle cx="11" cy="11" r="8"/>
+                                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                                </svg>
+                                <span>Scan Now</span>
+                            </button>
+                        </div>
+                        <div class="cleanup-list" id="cleanupList">
+                            <div class="empty-state">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <polyline points="3 6 5 6 21 6"/>
+                                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                                    <path d="M10 11v6"/>
+                                    <path d="M14 11v6"/>
+                                    <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+                                </svg>
+                                <p>Click <strong>Scan Now</strong> to inspect temporary caches before deleting anything.</p>
+                            </div>
+                        </div>
+                        <div class="cleanup-footer">
+                            <span class="cleanup-summary" id="cleanupSelectedSummary">0 selected · 0.0 MB</span>
+                            <button type="button" class="btn btn-danger" id="cleanSelectedBtn" disabled>Clean Selected</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 5: RULES & SAFETY -->
                 <section class="tab-content" id="tab-settings" role="tabpanel" aria-labelledby="tabTitle">
                     <div class="settings-stack">
                         <div class="panel settings-panel">
@@ -409,6 +505,219 @@
                                             </select>
                                             <button type="button" class="btn btn-secondary btn-sm" id="addThresholdAppBtn">Add</button>
                                         </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="panel settings-panel">
+                            <div class="settings-head">
+                                <div class="settings-icon icon-cryo" aria-hidden="true">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="4" y="4" width="16" height="16" rx="2"/>
+                                        <rect x="9" y="9" width="6" height="6"/>
+                                        <line x1="9" y1="1" x2="9" y2="4"/>
+                                        <line x1="15" y1="1" x2="15" y2="4"/>
+                                        <line x1="9" y1="20" x2="9" y2="23"/>
+                                        <line x1="15" y1="20" x2="15" y2="23"/>
+                                    </svg>
+                                </div>
+                                <div class="settings-info">
+                                    <h4>Memory Cleaning Areas</h4>
+                                    <p>Choose which Windows NT memory lists are purged by Purge Now and Boost.</p>
+                                </div>
+                                <button type="button" class="btn btn-secondary btn-sm" id="purgeMemoryBtn">Purge Selected Now</button>
+                            </div>
+                            <div class="settings-body">
+                                <div class="area-grid" id="cleanAreasGrid">
+                                    <label class="area-option">
+                                        <input type="checkbox" data-clean-area="standby_low" checked>
+                                        <span class="area-text">
+                                            <span class="area-title">Low-priority Standby <span class="badge badge-mint">Safe</span></span>
+                                            <span class="area-desc">Reclaims lowest-priority cached pages with minimal stutter.</span>
+                                        </span>
+                                    </label>
+                                    <label class="area-option">
+                                        <input type="checkbox" data-clean-area="standby_full">
+                                        <span class="area-text">
+                                            <span class="area-title">Full Standby List <span class="badge badge-amber">Deep</span></span>
+                                            <span class="area-desc">Purges all standby cache pages back to free memory.</span>
+                                        </span>
+                                    </label>
+                                    <label class="area-option">
+                                        <input type="checkbox" data-clean-area="modified">
+                                        <span class="area-text">
+                                            <span class="area-title">Modified Page List <span class="badge badge-amber">Deep</span></span>
+                                            <span class="area-desc">Flushes dirty modified pages to disk before releasing.</span>
+                                        </span>
+                                    </label>
+                                    <label class="area-option">
+                                        <input type="checkbox" data-clean-area="file_cache">
+                                        <span class="area-text">
+                                            <span class="area-title">System File Cache <span class="badge badge-amber">Deep</span></span>
+                                            <span class="area-desc">Trims the Windows kernel file cache working set.</span>
+                                        </span>
+                                    </label>
+                                    <label class="area-option">
+                                        <input type="checkbox" data-clean-area="combine_pages">
+                                        <span class="area-text">
+                                            <span class="area-title">Combine Memory Pages <span class="badge badge-cryo">Win 10/11</span></span>
+                                            <span class="area-desc">Deduplicates identical physical memory pages.</span>
+                                        </span>
+                                    </label>
+                                    <label class="area-option">
+                                        <input type="checkbox" data-clean-area="working_sets">
+                                        <span class="area-text">
+                                            <span class="area-title">System Working Sets <span class="badge badge-amber">Deep</span></span>
+                                            <span class="area-desc">Empties working sets across eligible processes.</span>
+                                        </span>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="panel settings-panel">
+                            <div class="settings-head">
+                                <div class="settings-icon icon-mint" aria-hidden="true">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                                    </svg>
+                                </div>
+                                <div class="settings-info">
+                                    <h4>Global Auto-Trim</h4>
+                                    <p>Automatically trim eligible apps when total RAM usage exceeds a threshold.</p>
+                                </div>
+                                <label class="switch" aria-label="Enable global auto-trim">
+                                    <input type="checkbox" id="autoTrimToggle">
+                                    <span class="switch-track"></span>
+                                </label>
+                            </div>
+                            <div class="settings-body" id="autoTrimSettings">
+                                <div class="setting-row">
+                                    <label class="setting-label" for="autoTrimSlider">Trigger threshold</label>
+                                    <div class="range-control">
+                                        <input type="range" id="autoTrimSlider" min="60" max="95" value="80">
+                                        <span class="range-readout" id="autoTrimSliderVal">80%</span>
+                                    </div>
+                                </div>
+                                <div class="setting-row">
+                                    <label class="setting-label" for="autoTrimCooldown">Cooldown</label>
+                                    <div class="input-with-unit">
+                                        <input type="number" id="autoTrimCooldown" min="1" max="60" value="5" inputmode="numeric">
+                                        <span>minutes</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="panel settings-panel">
+                            <div class="settings-head">
+                                <div class="settings-icon icon-cryo" aria-hidden="true">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                        <circle cx="12" cy="12" r="10"/>
+                                        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>
+                                    </svg>
+                                </div>
+                                <div class="settings-info">
+                                    <h4>Trim Exclusions (Whitelist)</h4>
+                                    <p>Processes listed here are always skipped by Trim All and global auto-trim.</p>
+                                </div>
+                            </div>
+                            <div class="settings-body">
+                                <div class="target-apps-box">
+                                    <div class="chip-list" id="exclusionChips">
+                                        <!-- Chips populated dynamically -->
+                                    </div>
+                                    <div class="selector-row">
+                                        <label class="sr-only" for="exclusionInput">Process name to exclude</label>
+                                        <input type="text" id="exclusionInput" list="exclusionDatalist" class="styled-input" placeholder="e.g. game.exe or choose running app…" autocomplete="off" spellcheck="false">
+                                        <datalist id="exclusionDatalist"></datalist>
+                                        <button type="button" class="btn btn-secondary btn-sm" id="addExclusionBtn">Add</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="panel settings-panel">
+                            <div class="settings-head">
+                                <div class="settings-icon icon-amber" aria-hidden="true">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                                        <path d="m9 12 2 2 4-4"/>
+                                    </svg>
+                                </div>
+                                <div class="settings-info">
+                                    <h4>Safety &amp; System Controls</h4>
+                                    <p>Privilege diagnostics, fullscreen protection, hotkeys, and startup behavior.</p>
+                                </div>
+                            </div>
+                            <div class="settings-body">
+                                <div class="priv-row" id="privilegeRow">
+                                    <span class="setting-label">Token privileges</span>
+                                    <div class="priv-badges">
+                                        <span class="badge badge-neutral" id="privQuotaBadge" title="SeIncreaseQuotaPrivilege">SeIncreaseQuotaPrivilege</span>
+                                        <span class="badge badge-neutral" id="privProfileBadge" title="SeProfileSingleProcessPrivilege">SeProfileSingleProcessPrivilege</span>
+                                    </div>
+                                </div>
+
+                                <div class="control-list">
+                                    <div class="control-row">
+                                        <div>
+                                            <div class="control-title">Auto-resume suspended apps on exit</div>
+                                            <div class="control-desc">Thaws any frozen applications when CryoTask closes.</div>
+                                        </div>
+                                        <label class="switch" aria-label="Auto-resume suspended apps on exit">
+                                            <input type="checkbox" id="autoResumeExitToggle" checked>
+                                            <span class="switch-track"></span>
+                                        </label>
+                                    </div>
+
+                                    <div class="control-row">
+                                        <div>
+                                            <div class="control-title">Game / Focus Mode <span class="badge badge-mint" id="gameModeActiveBadge" hidden>FULLSCREEN</span></div>
+                                            <div class="control-desc">Pause auto-trim while a fullscreen app or game is active.</div>
+                                        </div>
+                                        <label class="switch" aria-label="Pause auto-trim while fullscreen">
+                                            <input type="checkbox" id="gameModePauseToggle" checked>
+                                            <span class="switch-track"></span>
+                                        </label>
+                                    </div>
+
+                                    <div class="control-row">
+                                        <div>
+                                            <div class="control-title">Skip foreground window on Trim All</div>
+                                            <div class="control-desc">Avoids paging out the app you are currently interacting with.</div>
+                                        </div>
+                                        <label class="switch" aria-label="Skip foreground window on Trim All">
+                                            <input type="checkbox" id="skipForegroundTrimToggle" checked>
+                                            <span class="switch-track"></span>
+                                        </label>
+                                    </div>
+
+                                    <div class="control-row">
+                                        <div class="control-meta-grow">
+                                            <div class="control-title">Global Hotkey</div>
+                                            <div class="control-desc">Trigger Boost / Trim from anywhere in Windows.</div>
+                                            <div class="hotkey-input-row">
+                                                <label class="sr-only" for="hotkeyComboInput">Global hotkey combination</label>
+                                                <input type="text" id="hotkeyComboInput" class="styled-input hotkey-input" value="Ctrl+Alt+M" placeholder="Ctrl+Alt+M" autocomplete="off" spellcheck="false">
+                                            </div>
+                                        </div>
+                                        <label class="switch" aria-label="Enable global hotkey">
+                                            <input type="checkbox" id="hotkeyToggle">
+                                            <span class="switch-track"></span>
+                                        </label>
+                                    </div>
+
+                                    <div class="control-row">
+                                        <div>
+                                            <div class="control-title">Launch at Windows sign-in (elevated)</div>
+                                            <div class="control-desc">Registers a scheduled task so CryoTask starts with admin privileges.</div>
+                                        </div>
+                                        <label class="switch" aria-label="Launch at Windows sign-in elevated">
+                                            <input type="checkbox" id="startupToggle">
+                                            <span class="switch-track"></span>
+                                        </label>
                                     </div>
                                 </div>
                             </div>
