@@ -6,7 +6,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat&logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
-![Downloads](https://img.shields.io/github/downloads/GZomeMain/CryoTask/total?style=flat&color=orange)
+![Downloads](https://img.shields.io/github/downloads/GZomeMain/CryoTask/total.svg?style=flat&color=orange)
 
 **Freeze heavy applications to stop CPU usage, or Trim their memory to free up RAM.**
 
